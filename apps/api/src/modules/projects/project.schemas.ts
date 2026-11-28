@@ -21,6 +21,11 @@ export const selectProjectMilestoneBodySchema = z.object({
   milestoneId: z.string().uuid().nullable(),
 });
 
+/** Fase 39 — Projects V2: welke taak de werkbon-uren ontvangt; `null` = automatisch ("Werkbon-uren (Uurivo)"). */
+export const selectProjectTaskBodySchema = z.object({
+  teamleaderTaskId: z.string().trim().min(1).nullable(),
+});
+
 /** Phase 12, deel C — sectie 3: facturatie uitschakelen per project (nacalculatie). */
 export const updateProjectInvoicingEnabledBodySchema = z.object({
   invoicingEnabled: z.boolean(),

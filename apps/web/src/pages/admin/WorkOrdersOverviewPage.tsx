@@ -26,9 +26,9 @@ const STATUS_LABELS: Record<WorkOrderStatus, string> = {
 };
 
 const TEAMLEADER_UPLOAD_STATUS_LABELS: Record<WorkOrderTeamleaderUploadStatus, string> = {
-  TEAMLEADER_UPLOAD_PENDING: 'Nog niet geüpload',
-  TEAMLEADER_UPLOADED: 'Geüpload',
-  TEAMLEADER_UPLOAD_FAILED: 'Upload mislukt',
+  TEAMLEADER_UPLOAD_PENDING: 'PDF nog niet geüpload',
+  TEAMLEADER_UPLOADED: 'PDF staat in Teamleader',
+  TEAMLEADER_UPLOAD_FAILED: 'PDF-upload mislukt',
 };
 
 export function WorkOrdersOverviewPage() {
@@ -178,10 +178,10 @@ export function WorkOrdersOverviewPage() {
                 <th className="px-4 py-3">Werkbon</th>
                 <th className="px-4 py-3">Klant / project</th>
                 <th className="px-4 py-3">Medewerker</th>
-                <th className="px-4 py-3">Datum</th>
+                <th className="px-4 py-3">Gewerkt op</th>
                 <th className="px-4 py-3">Uren</th>
                 <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Teamleader</th>
+                <th className="px-4 py-3">PDF in Teamleader</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100">
@@ -196,7 +196,7 @@ export function WorkOrdersOverviewPage() {
                     {workOrder.customerName} — {workOrder.projectName}
                   </td>
                   <td className="px-4 py-3 text-neutral-600">{workOrder.employeeDisplayNames.join(', ')}</td>
-                  <td className="whitespace-nowrap px-4 py-3 text-neutral-500">{formatDate(workOrder.createdAt)}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-neutral-500">{formatDate(workOrder.workDate)}</td>
                   <td className="px-4 py-3 text-neutral-600">{formatHm(workOrder.totalSeconds)}</td>
                   <td className="px-4 py-3">{STATUS_LABELS[workOrder.status]}</td>
                   <td className="px-4 py-3 text-neutral-600">{TEAMLEADER_UPLOAD_STATUS_LABELS[workOrder.teamleaderUploadStatus]}</td>

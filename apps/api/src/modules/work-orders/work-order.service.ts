@@ -69,6 +69,10 @@ function toOverviewItemRecord(row: WorkOrderOverviewItemRow): WorkOrderOverviewI
     workOrderNumber: row.workOrderNumber,
     status: row.status,
     createdAt: row.createdAt,
+    workDate:
+      row.timeEntries.length > 0
+        ? new Date(Math.min(...row.timeEntries.map((link) => link.timeEntry.startedAt.getTime())))
+        : row.createdAt,
     projectId: row.projectId,
     projectName: row.project.name,
     projectNumber: row.project.projectNumber,
@@ -209,6 +213,8 @@ export interface WorkOrderOverviewItemRecord {
   workOrderNumber: string;
   status: 'DRAFT' | 'READY_FOR_SIGNATURE' | 'SIGNED' | 'SYNC_PENDING' | 'SYNC_FAILED' | 'READY_FOR_INVOICING' | 'INVOICED';
   createdAt: Date;
+  /** Fase 39 — zie WorkOrderOverviewItemSummary.workDate. */
+  workDate: Date;
   projectId: string;
   projectName: string;
   projectNumber: string | null;
@@ -231,8 +237,124 @@ export interface WorkOrderAdminListFilters {
   to?: Date | undefined;
 }
 
+/** Fase 39 — een medewerker mag zelf een werkbon verwijderen zolang die korter is dan dit (per ongeluk START/STOP). */
+export const EMPLOYEE_DISCARD_MAX_SECONDS = 5 * 60;
+
 export class WorkOrderService {
   constructor(private readonly prisma: PrismaClient) {}
+
+  /**
+   * Fase 39 — een ondertekende werkbon heropenen (sectie 11: "werkbon
+   * expliciet heropenen, bestaande handtekening ongeldig verklaren, wijziging
+   * loggen, opnieuw laten tekenen"). SUPERVISOR+ (route). Hoort de werkbon bij
+   * een weekgoedkeuring, dan geeft dit het weekgoedkeuring-ID terug: de
+   * route heropent dan de hele week (één handtekening = één geheel).
+   * Teamleader: de tijdregistraties behouden hun Teamleader-ID en worden na
+   * aanpassing bijgewerkt (TimeTrackingSyncService); de PDF behoudt zijn
+   * teamleaderFileId en wordt bij de volgende upload vervangen.
+   */
+  async reopenSigned(workOrderId: string): Promise<{ weeklyApprovalId: string | null; workOrderNumber: string }> {
+    const workOrder = await this.prisma.workOrder.findUnique({
+      where: { id: workOrderId },
+      select: {
+        id: true,
+        workOrderNumber: true,
+        status: true,
+        weeklyApprovalId: true,
+        weeklyApproval: { select: { status: true } },
+        invoiceBatchLine: { select: { id: true } },
+      },
+    });
+    if (!workOrder) {
+      throw WorkOrderErrors.notFound();
+    }
+    if (workOrder.status === 'DRAFT') {
+      throw WorkOrderErrors.reopenNotSigned();
+    }
+    if (workOrder.status === 'INVOICED' || workOrder.invoiceBatchLine) {
+      throw WorkOrderErrors.reopenAlreadyInvoiced();
+    }
+    if (workOrder.weeklyApprovalId && workOrder.weeklyApproval?.status === 'SIGNED') {
+      return { weeklyApprovalId: workOrder.weeklyApprovalId, workOrderNumber: workOrder.workOrderNumber };
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.workOrderSignature.deleteMany({ where: { workOrderId } }),
+      this.prisma.workOrder.update({
+        where: { id: workOrderId },
+        data: {
+          status: 'DRAFT',
+          weeklyApprovalId: null,
+          pdfStatus: 'PDF_PENDING',
+          pdfFileKey: null,
+          pdfFileName: null,
+          pdfGeneratedAt: null,
+          pdfError: null,
+          teamleaderUploadStatus: 'TEAMLEADER_UPLOAD_PENDING',
+          teamleaderUploadedAt: null,
+          teamleaderUploadError: null,
+          kmAmountCents: null,
+          kmDistanceOneWayMeters: null,
+          reminderSentAt: null,
+        },
+      }),
+    ]);
+    return { weeklyApprovalId: null, workOrderNumber: workOrder.workOrderNumber };
+  }
+
+  /**
+   * Fase 39 — klantmelding 26/11/2026: "drukte ze per ongeluk op start en
+   * direct weer stop waardoor er een werkbon van 0 minuten was. Dit kan niet
+   * aangepast of rechtgezet worden." Verwijdert een NIET ondertekende werkbon
+   * samen met zijn tijdregistraties en foto's.
+   *  - SUPERVISOR+: elke niet-ondertekende werkbon;
+   *  - medewerker: enkel een eigen werkbon van minder dan 5 minuten (geen
+   *    uitweg om echte gewerkte uren te laten verdwijnen — die pas je aan).
+   * Uren die al in een loonafrekening zitten, blijven altijd staan.
+   */
+  async discardDraft(
+    workOrderId: string,
+    actor: { employeeId: string | null; isSupervisor: boolean },
+  ): Promise<{ workOrderNumber: string; timeEntryIds: string[]; totalSeconds: number }> {
+    const workOrder = await this.prisma.workOrder.findUnique({
+      where: { id: workOrderId },
+      include: {
+        signature: { select: { id: true } },
+        timeEntries: {
+          include: { timeEntry: { select: { id: true, employeeId: true, startedAt: true, endedAt: true, pausedSeconds: true } } },
+        },
+      },
+    });
+    if (!workOrder) {
+      throw WorkOrderErrors.notFound();
+    }
+    if (workOrder.status !== 'DRAFT' || workOrder.signature) {
+      throw WorkOrderErrors.discardNotDraft();
+    }
+    const entries = workOrder.timeEntries.map((link) => link.timeEntry);
+    const totalSeconds = entries.reduce((sum, entry) => sum + computeWorkedSeconds(entry), 0);
+    if (!actor.isSupervisor) {
+      const isParticipant =
+        actor.employeeId !== null &&
+        (workOrder.createdByEmployeeId === actor.employeeId || entries.some((entry) => entry.employeeId === actor.employeeId));
+      if (!isParticipant || totalSeconds >= EMPLOYEE_DISCARD_MAX_SECONDS) {
+        throw WorkOrderErrors.discardNotAllowed();
+      }
+    }
+    const timeEntryIds = entries.map((entry) => entry.id);
+    const inPayroll = await this.prisma.payrollBatchLine.count({ where: { timeEntryId: { in: timeEntryIds } } });
+    if (inPayroll > 0) {
+      throw WorkOrderErrors.discardAlreadyInPayroll();
+    }
+
+    // Werkbon eerst (cascade: koppelingen, foto's, syncjobs), daarna de
+    // tijdregistraties zelf (de koppeltabel verwijst er met Restrict naar).
+    await this.prisma.$transaction([
+      this.prisma.workOrder.delete({ where: { id: workOrderId } }),
+      this.prisma.timeEntry.deleteMany({ where: { id: { in: timeEntryIds } } }),
+    ]);
+    return { workOrderNumber: workOrder.workOrderNumber, timeEntryIds, totalSeconds };
+  }
 
   async get(id: string): Promise<WorkOrderRecord> {
     const workOrder = await this.prisma.workOrder.findUnique({ where: { id }, ...WITH_DETAILS });
@@ -263,8 +385,18 @@ export class WorkOrderService {
         ...(filters.signed === true ? { NOT: { status: 'DRAFT' } } : {}),
         ...(filters.signed === false ? { status: 'DRAFT' } : {}),
         ...(filters.teamleaderUploadStatus ? { teamleaderUploadStatus: filters.teamleaderUploadStatus } : {}),
+        // Fase 39 — "Van/Tot" filtert op de gewerkte dag (tijdregistraties),
+        // niet op het moment waarop de werkbon ingegeven werd.
         ...(filters.from || filters.to
-          ? { createdAt: { ...(filters.from ? { gte: filters.from } : {}), ...(filters.to ? { lte: filters.to } : {}) } }
+          ? {
+              timeEntries: {
+                some: {
+                  timeEntry: {
+                    startedAt: { ...(filters.from ? { gte: filters.from } : {}), ...(filters.to ? { lte: filters.to } : {}) },
+                  },
+                },
+              },
+            }
           : {}),
       },
       orderBy: { createdAt: 'desc' },

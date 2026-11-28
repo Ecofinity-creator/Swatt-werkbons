@@ -3,8 +3,10 @@ import type {
   PrepareAuthorizeResponseBody,
   ProjectSyncResponseBody,
   TeamleaderInvoiceOptionsResponseBody,
+  TeamleaderProjectsModuleResponseBody,
   TeamleaderSettingsResponseBody,
   TeamleaderStatusResponseBody,
+  UpdateTeamleaderProjectsModuleBody,
   UpdateTeamleaderSettingsBody,
 } from '@swatt/shared-types';
 import type { FastifyInstance } from 'fastify';
@@ -21,6 +23,10 @@ const updateTeamleaderSettingsBodySchema = z.object({
   invoiceTaxRateId: z.string().trim().min(1).nullable(),
   invoicePaymentTermType: z.string().trim().min(1).nullable(),
   invoicePaymentTermDays: z.number().int().min(0).nullable(),
+});
+
+const updateProjectsModuleBodySchema = z.object({
+  override: z.enum(['LEGACY', 'PROJECTS_V2']).nullable(),
 });
 
 const invoiceOptionsQuerySchema = z.object({
@@ -256,6 +262,39 @@ export default async function teamleaderRoutes(app: FastifyInstance): Promise<vo
         update: body,
       });
       return toSettingsResponseBody(connection);
+    },
+  );
+
+  /**
+   * Fase 39 — klantvraag 28/11/2026: "Ik zou ergens een V1 en V2 willen kunnen
+   * selecteren in de instellingen van de app." ADMIN-only, zelfde als de rest
+   * van de Teamleader-instellingen. Bij een wijziging wordt de gecachte module
+   * meteen gelijkgezet (of gewist bij "automatisch"), zodat de volgende
+   * projectsync de nieuwe keuze gebruikt.
+   */
+  app.get(
+    '/admin/teamleader/projects-module',
+    { preHandler: [app.authenticate, requireRole('ADMIN')] },
+    async (): Promise<TeamleaderProjectsModuleResponseBody> => {
+      const connection = await app.prisma.teamleaderConnection.findUnique({
+        where: { id: TEAMLEADER_CONNECTION_SINGLETON_ID },
+      });
+      return { override: connection?.projectsModuleOverride ?? null, active: connection?.projectsModule ?? null };
+    },
+  );
+
+  app.post(
+    '/admin/teamleader/projects-module',
+    { preHandler: [app.authenticate, requireRole('ADMIN')] },
+    async (request): Promise<TeamleaderProjectsModuleResponseBody> => {
+      const body: UpdateTeamleaderProjectsModuleBody = updateProjectsModuleBodySchema.parse(request.body);
+      const data = { projectsModuleOverride: body.override, projectsModule: body.override };
+      const connection = await app.prisma.teamleaderConnection.upsert({
+        where: { id: TEAMLEADER_CONNECTION_SINGLETON_ID },
+        create: { id: TEAMLEADER_CONNECTION_SINGLETON_ID, ...data },
+        update: data,
+      });
+      return { override: connection.projectsModuleOverride, active: connection.projectsModule };
     },
   );
 

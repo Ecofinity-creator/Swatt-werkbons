@@ -47,6 +47,13 @@ export class MilestoneSyncService {
     if (!project || project.isArchivedInTl) {
       throw ProjectErrors.notFound();
     }
+    // Fase 39 — V2 kent geen milestones; `milestones.list` geeft daar een 403
+    // ("You have no access to this module"). Duidelijke uitleg i.p.v. die 403.
+    if (project.teamleaderModule === 'PROJECTS_V2') {
+      throw TeamleaderErrors.syncFailed(
+        'dit project komt uit de nieuwe projectenmodule (V2), die geen milestones kent. De werkbon-uren worden daar op een projecttaak geboekt — kies die taak bij het project.',
+      );
+    }
 
     let rows: TeamleaderMilestoneRow[];
     try {

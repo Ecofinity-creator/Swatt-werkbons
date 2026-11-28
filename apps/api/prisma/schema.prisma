@@ -438,6 +438,13 @@ model TeamleaderConnection {
   /// nog niet gedetecteerd (bv. meteen na een nieuwe koppeling).
   projectsModule TeamleaderProjectsModule? @map("projects_module")
 
+  /// Fase 39 (klantmelding 26/11/2026, "milestones.list gaf 403"): handmatige
+  /// keuze door een admin in Instellingen → Teamleader-integratie. Null =
+  /// automatisch detecteren via `accounts.projects-v2-status` (gedrag vóór
+  /// deze fase). Gezet = die module wordt altijd gebruikt, zonder detectie of
+  /// stille terugval — voor accounts waar de detectie niet klopt.
+  projectsModuleOverride TeamleaderProjectsModule? @map("projects_module_override")
+
   /// Mensentaal-samenvatting van de laatste fout (sectie 27) — null zolang alles goed gaat.
   lastError String? @map("last_error")
 
@@ -696,6 +703,12 @@ model Project {
   /// milestones kan hebben (via sync), maar hoogstens één ervan "de" milestone
   /// voor werkbon-uren is.
   timeTrackingMilestoneId String?    @map("time_tracking_milestone_id") @db.Uuid
+  /// Fase 39 — Projects V2 kent geen milestones: daar boeken we de uren op een
+  /// projecttaak (`nextgenTask`). Teamleader-ID + titel van de gekozen of
+  /// automatisch aangemaakte "werkbon-uren"-taak; bewust geen lokale
+  /// cachetabel (de takenlijst wordt live opgevraagd bij het kiezen).
+  timeTrackingTaskTeamleaderId String? @map("time_tracking_task_teamleader_id")
+  timeTrackingTaskTitle        String? @map("time_tracking_task_title")
   timeTrackingMilestone   Milestone? @relation("ProjectTimeTrackingMilestone", fields: [timeTrackingMilestoneId], references: [id], onDelete: SetNull)
 
   customer    Customer             @relation(fields: [customerId], references: [id])

@@ -3,6 +3,7 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 import { WeeklyApprovalErrors } from '../../errors';
 import { computeKmAmountCents } from '../distance/distance.service';
 import type { StorageService } from '../storage/storage.service';
+import { localDateKey } from '../../config/timezone';
 
 /**
  * Phase 12, deel B (sectie 2) — "werkbonnen per week laten tekenen door de
@@ -12,9 +13,14 @@ import type { StorageService } from '../storage/storage.service';
  * bestaande PDF-generatie + sync (Phase 8/9) ongewijzigd, enkel de
  * handtekening zelf wordt één keer voor de hele week ingezameld.
  *
- * Kalenderweek = maandag t.e.m. zondag, bepaald op `WorkOrder.createdAt`
- * (geen apart "werkdatum"-veld op WorkOrder — een werkbon ontstaat op de dag
- * zelf, zie WorkOrderService.create()).
+ * Kalenderweek = maandag t.e.m. zondag (Belgische tijd), bepaald op de
+ * GEWERKTE datum: het vroegste begin van de tijdregistraties op de werkbon.
+ *
+ * Fase 39 — klantmelding 26/11/2026: uren van 16–20/11 werden pas op 26/11
+ * ingegeven. Vroeger telde `WorkOrder.createdAt`, dus kwamen alle zes
+ * werkbonnen (16, 17, 18, 19, 20 én 26/11) samen in "deze week" terecht. Nu:
+ * per gewerkte week, oudste week eerst, en de ondertekenaar kan werkbonnen
+ * uitsluiten waar de klant (nog) niet akkoord mee is.
  */
 
 export interface SignWeekInput {
@@ -31,6 +37,16 @@ export interface SignWeekInput {
    * signCurrentWeek() hieronder), dus één correctie volstaat.
    */
   kmDistanceOneWayMetersOverride?: number | null;
+  /** Fase 39 — maandag (UTC-middernacht van de Belgische datum) van de te tekenen week; weglaten = oudste openstaande week. */
+  weekStartDate?: Date | null;
+  /** Fase 39 — werkbonnen die de klant (nog) niet goedkeurt: blijven DRAFT en worden niet mee getekend. */
+  excludedWorkOrderIds?: string[];
+}
+
+export interface PendingWeekOption {
+  weekStartDate: Date;
+  weekEndDate: Date;
+  workOrderCount: number;
 }
 
 /** Eén tijdregistratie-rij ter review vóór de klant tekent — zie listPendingForEmployee(). */
@@ -81,15 +97,57 @@ export class WeeklyApprovalService {
     private readonly storage: StorageService,
   ) {}
 
-  /** Maandag 00:00 t.e.m. zondag 23:59:59 van de week waarin `reference` valt (default: vandaag). */
+  /**
+   * Maandag t.e.m. zondag van de week waarin `reference` valt (default:
+   * vandaag), volgens de Belgische kalenderdag. Zelfde voorstelling als
+   * vroeger (UTC-middernacht van die datum) zodat bestaande
+   * WeeklyApproval-rijen (unique op projectId + weekStartDate) blijven kloppen.
+   */
   static weekBoundsOf(reference: Date = new Date()): { weekStartDate: Date; weekEndDate: Date } {
-    const day = reference.getUTCDay(); // 0 = zondag
-    const diffToMonday = day === 0 ? -6 : 1 - day;
-    const weekStartDate = new Date(Date.UTC(reference.getUTCFullYear(), reference.getUTCMonth(), reference.getUTCDate() + diffToMonday));
+    const [year, month, day] = localDateKey(reference).split('-').map(Number) as [number, number, number];
+    const localDay = new Date(Date.UTC(year, month - 1, day));
+    const weekday = localDay.getUTCDay(); // 0 = zondag
+    const diffToMonday = weekday === 0 ? -6 : 1 - weekday;
+    const weekStartDate = new Date(Date.UTC(year, month - 1, day + diffToMonday));
     const weekEndDate = new Date(weekStartDate);
     weekEndDate.setUTCDate(weekEndDate.getUTCDate() + 6);
     weekEndDate.setUTCHours(23, 59, 59, 999);
     return { weekStartDate, weekEndDate };
+  }
+
+  /** Fase 39 — gewerkte datum van een werkbon: vroegste begin van de tijdregistraties, anders de aanmaakdatum. */
+  static workDateOf(row: { createdAt: Date; timeEntries: Array<{ timeEntry: { startedAt: Date } }> }): Date {
+    const starts = row.timeEntries.map((link) => link.timeEntry.startedAt.getTime());
+    return starts.length > 0 ? new Date(Math.min(...starts)) : row.createdAt;
+  }
+
+  /** Fase 39 — alle openstaande werkbonnen van dit project, gegroepeerd per gewerkte week (oudste eerst). */
+  private async pendingByWeek(projectId: string): Promise<Array<PendingWeekOption & { rows: PendingWorkOrderRow[] }>> {
+    const rows = await this.fetchPendingWorkOrders(projectId);
+    const weeks = new Map<number, PendingWeekOption & { rows: PendingWorkOrderRow[] }>();
+    for (const row of rows) {
+      const bounds = WeeklyApprovalService.weekBoundsOf(WeeklyApprovalService.workDateOf(row));
+      const key = bounds.weekStartDate.getTime();
+      const week = weeks.get(key) ?? { ...bounds, workOrderCount: 0, rows: [] };
+      week.rows.push(row);
+      week.workOrderCount = week.rows.length;
+      weeks.set(key, week);
+    }
+    return Array.from(weeks.values()).sort((a, b) => a.weekStartDate.getTime() - b.weekStartDate.getTime());
+  }
+
+  private async pendingForWeek(
+    projectId: string,
+    weekStartDate: Date | null | undefined,
+  ): Promise<{ weeks: PendingWeekOption[]; selected: (PendingWeekOption & { rows: PendingWorkOrderRow[] }) | null }> {
+    const weeks = await this.pendingByWeek(projectId);
+    const selected = weekStartDate
+      ? (weeks.find((week) => week.weekStartDate.getTime() === weekStartDate.getTime()) ?? null)
+      : (weeks[0] ?? null);
+    return {
+      weeks: weeks.map(({ weekStartDate: start, weekEndDate: end, workOrderCount }) => ({ weekStartDate: start, weekEndDate: end, workOrderCount })),
+      selected,
+    };
   }
 
   /**
@@ -101,6 +159,7 @@ export class WeeklyApprovalService {
   async listPendingForEmployee(
     employeeId: string,
     projectId: string,
+    requestedWeekStartDate: Date | null = null,
   ): Promise<{
     weekStartDate: Date;
     weekEndDate: Date;
@@ -109,9 +168,12 @@ export class WeeklyApprovalService {
     /** Op vraag (4/9/2026) — zie de toelichting bij PendingWeekResponseBody in shared-types. */
     kmAmountCentsPerWorkOrder: number | null;
     pendingWorkOrderCount: number;
+    /** Fase 39 — alle weken met openstaande werkbonnen op dit project (oudste eerst). */
+    availableWeeks: PendingWeekOption[];
   }> {
-    const { weekStartDate, weekEndDate } = WeeklyApprovalService.weekBoundsOf();
-    const rows = await this.fetchPendingWorkOrders(projectId, weekStartDate, weekEndDate);
+    const { weeks, selected } = await this.pendingForWeek(projectId, requestedWeekStartDate);
+    const { weekStartDate, weekEndDate } = selected ?? WeeklyApprovalService.weekBoundsOf();
+    const rows = selected?.rows ?? [];
     const mine = rows.filter(
       (row) => row.createdByEmployeeId === employeeId || row.timeEntries.some((link) => link.timeEntry.employeeId === employeeId),
     );
@@ -152,7 +214,15 @@ export class WeeklyApprovalService {
       rateAboveCentsPerKm: project?.kmRateAboveCentsPerKm ?? 80,
     });
 
-    return { weekStartDate, weekEndDate, workOrderIds: mine.map((row) => row.id), entries, kmAmountCentsPerWorkOrder, pendingWorkOrderCount: rows.length };
+    return {
+      weekStartDate,
+      weekEndDate,
+      workOrderIds: mine.map((row) => row.id),
+      entries,
+      kmAmountCentsPerWorkOrder,
+      pendingWorkOrderCount: rows.length,
+      availableWeeks: weeks,
+    };
   }
 
   /**
@@ -162,11 +232,13 @@ export class WeeklyApprovalService {
    * die de actie start.
    */
   async signCurrentWeek(projectId: string, input: SignWeekInput): Promise<WeeklyApprovalRecord> {
-    const { weekStartDate, weekEndDate } = WeeklyApprovalService.weekBoundsOf();
-    const pending = await this.fetchPendingWorkOrders(projectId, weekStartDate, weekEndDate);
-    if (pending.length === 0) {
+    const { selected } = await this.pendingForWeek(projectId, input.weekStartDate ?? null);
+    const excluded = new Set(input.excludedWorkOrderIds ?? []);
+    const pending = (selected?.rows ?? []).filter((row) => !excluded.has(row.id));
+    if (!selected || pending.length === 0) {
       throw WeeklyApprovalErrors.noPendingWorkOrders();
     }
+    const { weekStartDate, weekEndDate } = selected;
 
     // Phase 12, deel D (sectie 5), uitgebreid op klantvraag 10/9/2026 — alle
     // werkbonnen in deze batch horen bij hetzelfde project, dus delen ze
@@ -277,6 +349,14 @@ export class WeeklyApprovalService {
     }
 
     const workOrderIds = weeklyApproval.workOrders.map((wo: { id: string }) => wo.id);
+    // Fase 39 — nooit een week heropenen waarvan een werkbon al gefactureerd
+    // of in een facturatiebatch opgenomen is (business rule 7).
+    const invoiced = await this.prisma.workOrder.count({
+      where: { id: { in: workOrderIds }, OR: [{ status: 'INVOICED' }, { invoiceBatchLine: { isNot: null } }] },
+    });
+    if (invoiced > 0) {
+      throw WeeklyApprovalErrors.alreadyInvoiced();
+    }
 
     await this.prisma.$transaction([
       this.prisma.weeklyApproval.update({ where: { id: weeklyApprovalId }, data: { status: 'REOPENED' } }),
@@ -291,7 +371,9 @@ export class WeeklyApprovalService {
           pdfGeneratedAt: null,
           pdfError: null,
           teamleaderUploadStatus: 'TEAMLEADER_UPLOAD_PENDING',
-          teamleaderFileId: null,
+          // Fase 39 — teamleaderFileId bewust BEHOUDEN: bij de volgende upload
+          // vervangt de nieuwe PDF dan het oude bestand (business rule 6),
+          // i.p.v. dat er twee versies naast elkaar in Teamleader staan.
           teamleaderUploadedAt: null,
           teamleaderUploadError: null,
           // Phase 12, deel D — een heropende werkbon bevriest een nieuw
@@ -309,12 +391,11 @@ export class WeeklyApprovalService {
     ]);
   }
 
-  private async fetchPendingWorkOrders(projectId: string, weekStartDate: Date, weekEndDate: Date): Promise<PendingWorkOrderRow[]> {
+  private async fetchPendingWorkOrders(projectId: string): Promise<PendingWorkOrderRow[]> {
     return (await this.prisma.workOrder.findMany({
       where: {
         projectId,
         status: 'DRAFT',
-        createdAt: { gte: weekStartDate, lte: weekEndDate },
       },
       select: {
         id: true,

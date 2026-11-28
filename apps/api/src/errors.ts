@@ -240,6 +240,36 @@ export const TimeEntryErrors = {
 /** Phase 5 — werkbonnen (basis). Zie modules/work-orders/work-order.service.ts. */
 export const WorkOrderErrors = {
   notFound: () => new ApiError(404, 'WORK_ORDER_NOT_FOUND', 'Deze werkbon bestaat niet (meer).'),
+  /** Fase 39 — heropenen kan enkel bij een ondertekende, nog niet gefactureerde werkbon. */
+  reopenNotSigned: () =>
+    new ApiError(409, 'WORK_ORDER_REOPEN_NOT_SIGNED', 'Deze werkbon is nog niet ondertekend en hoeft niet heropend te worden.'),
+  reopenAlreadyInvoiced: () =>
+    new ApiError(
+      409,
+      'WORK_ORDER_REOPEN_INVOICED',
+      'Deze werkbon zit al in de facturatie en kan niet meer heropend worden.',
+    ),
+  /** Fase 39 — enkel een nog niet ondertekende werkbon kan verwijderd worden. */
+  discardNotDraft: () =>
+    new ApiError(
+      409,
+      'WORK_ORDER_DISCARD_NOT_DRAFT',
+      'Deze werkbon is al ondertekend en kan niet meer verwijderd worden. Vraag een supervisor om de week te heropenen.',
+    ),
+  /** Fase 39 — een medewerker mag zelf enkel een (bijna) lege, per ongeluk gestarte werkbon verwijderen. */
+  discardNotAllowed: () =>
+    new ApiError(
+      403,
+      'WORK_ORDER_DISCARD_NOT_ALLOWED',
+      'Je kan enkel een werkbon van minder dan 5 minuten zelf verwijderen. Pas anders de uren aan, of vraag een supervisor.',
+    ),
+  /** Fase 39 — de uren zitten al in een loonafrekening en mogen dus niet verdwijnen. */
+  discardAlreadyInPayroll: () =>
+    new ApiError(
+      409,
+      'WORK_ORDER_DISCARD_IN_PAYROLL',
+      'De uren van deze werkbon zitten al in een loonafrekening en kunnen niet meer verwijderd worden.',
+    ),
   /** Meegegeven time-entry-IDs bevatten er minstens één die niet bestaat, niet van deze werknemer is, of niet (meer) STOPPED is. */
   invalidTimeEntry: () =>
     new ApiError(
@@ -430,6 +460,13 @@ export const WeeklyApprovalErrors = {
   notFound: () => new ApiError(404, 'WEEKLY_APPROVAL_NOT_FOUND', 'Deze weekgoedkeuring bestaat niet (meer).'),
   notSigned: () =>
     new ApiError(409, 'WEEKLY_APPROVAL_NOT_SIGNED', 'Deze week is nog niet ondertekend en kan daarom niet heropend worden.'),
+  /** Fase 39 — business rule 7: gefactureerde werkbonnen blijven bevroren. */
+  alreadyInvoiced: () =>
+    new ApiError(
+      409,
+      'WEEKLY_APPROVAL_ALREADY_INVOICED',
+      'Minstens één werkbon van deze week zit al in de facturatie en kan niet meer heropend worden.',
+    ),
 };
 
 export const EmailErrors = {

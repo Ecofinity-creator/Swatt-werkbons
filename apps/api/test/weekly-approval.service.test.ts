@@ -19,6 +19,8 @@ interface FakeWorkOrder {
   weeklyApprovalId: string | null;
   pdfStatus: string;
   teamleaderUploadStatus: string;
+  /** Fase 39 — gewerkte datum (begin van de tijdregistratie), indien verschillend van createdAt. */
+  workedAt?: Date;
 }
 
 function createFakeStorage(): StorageService {
@@ -62,15 +64,11 @@ function createFakePrisma(initialWorkOrders: FakeWorkOrder[], projectKmSettings:
       findUnique: async () => ({ ...projectKmSettings }),
     },
     workOrder: {
-      findMany: async ({ where }: { where: { projectId: string; status: string; createdAt: { gte: Date; lte: Date } } }) =>
+      // Fase 39 — de service filtert niet langer op createdAt in de query,
+      // maar groepeert zelf per gewerkte week (zie WeeklyApprovalService.pendingByWeek).
+      findMany: async ({ where }: { where: { projectId: string; status: string } }) =>
         Array.from(workOrders.values())
-          .filter(
-            (wo) =>
-              wo.projectId === where.projectId &&
-              wo.status === where.status &&
-              wo.createdAt.getTime() >= where.createdAt.gte.getTime() &&
-              wo.createdAt.getTime() <= where.createdAt.lte.getTime(),
-          )
+          .filter((wo) => wo.projectId === where.projectId && wo.status === where.status)
           .map((wo) => ({
             ...wo,
             timeEntries: [
@@ -78,7 +76,7 @@ function createFakePrisma(initialWorkOrders: FakeWorkOrder[], projectKmSettings:
                 timeEntryId: `te-${wo.id}`,
                 timeEntry: {
                   employeeId: wo.createdByEmployeeId,
-                  startedAt: wo.createdAt,
+                  startedAt: wo.workedAt ?? wo.createdAt,
                   endedAt: new Date(wo.createdAt.getTime() + 4 * 60 * 60 * 1000), // 4u na start, willekeurig maar consistent
                   pausedSeconds: 0,
                   employee: { displayName: wo.createdByEmployeeId === PETER ? 'Peter Janssens' : 'Wannes Peeters' },
@@ -87,6 +85,9 @@ function createFakePrisma(initialWorkOrders: FakeWorkOrder[], projectKmSettings:
             ],
             photos: [],
           })),
+      // Fase 39 — reopen() weigert gefactureerde werkbonnen.
+      count: async ({ where }: { where: { id: { in: string[] } } }) =>
+        where.id.in.filter((id) => workOrders.get(id)?.status === 'INVOICED').length,
       updateMany: async ({ where, data }: { where: { id: { in: string[] } }; data: Record<string, unknown> }) => {
         for (const id of where.id.in) {
           const wo = workOrders.get(id);
@@ -349,5 +350,72 @@ describe('WeeklyApprovalService.reopen()', () => {
     const { prisma } = createFakePrisma([workOrder({ id: 'wo-1' })]);
     const service = new WeeklyApprovalService(prisma, createFakeStorage());
     await expect(service.reopen('onbestaand-id')).rejects.toMatchObject({ code: 'WEEKLY_APPROVAL_NOT_FOUND' });
+  });
+});
+
+describe('Fase 39 — weekondertekening op gewerkte datum (klantmelding 26/11/2026)', () => {
+  // Salma gaf op 26/11 de uren van 16–20/11 in, plus per ongeluk een
+  // registratie op 26/11 zelf. Alles werd vroeger als "deze week" getekend.
+  const ENTERED_ON = new Date('2026-11-26T13:00:00.000Z');
+  const days = ['16', '17', '18', '19', '20'].map((day) => new Date(`2026-11-${day}T06:30:00.000Z`));
+
+  function salmaWorkOrders() {
+    return [
+      ...days.map((workedAt, index) =>
+        workOrder({ id: `wo-${index + 1}`, createdByEmployeeId: PETER, createdAt: ENTERED_ON, workedAt }),
+      ),
+      workOrder({ id: 'wo-6', createdByEmployeeId: PETER, createdAt: ENTERED_ON, workedAt: ENTERED_ON }),
+    ];
+  }
+
+  it('splitst per gewerkte week en toont de oudste week eerst', async () => {
+    const { prisma } = createFakePrisma(salmaWorkOrders());
+    const service = new WeeklyApprovalService(prisma, createFakeStorage());
+
+    const result = await service.listPendingForEmployee(PETER, PROJECT_ID);
+
+    expect(result.weekStartDate.toISOString().slice(0, 10)).toBe('2026-11-16');
+    expect(result.availableWeeks.map((week) => [week.weekStartDate.toISOString().slice(0, 10), week.workOrderCount])).toEqual([
+      ['2026-11-16', 5],
+      ['2026-11-23', 1],
+    ]);
+    expect(result.workOrderIds.sort()).toEqual(['wo-1', 'wo-2', 'wo-3', 'wo-4', 'wo-5']);
+  });
+
+  it('tekent enkel de gekozen week, en laat uitgesloten werkbonnen openstaan', async () => {
+    const { prisma, workOrders } = createFakePrisma(salmaWorkOrders());
+    const service = new WeeklyApprovalService(prisma, createFakeStorage());
+
+    const result = await service.signCurrentWeek(PROJECT_ID, {
+      ...SIGN_INPUT,
+      weekStartDate: new Date(Date.UTC(2026, 10, 16)),
+      excludedWorkOrderIds: ['wo-3'],
+    });
+
+    expect(result.workOrderIds.sort()).toEqual(['wo-1', 'wo-2', 'wo-4', 'wo-5']);
+    expect(workOrders.get('wo-3')?.status).toBe('DRAFT');
+    expect(workOrders.get('wo-6')?.status).toBe('DRAFT');
+  });
+
+  it('weigert als alle werkbonnen van de week uitgesloten zijn', async () => {
+    const { prisma } = createFakePrisma(salmaWorkOrders());
+    const service = new WeeklyApprovalService(prisma, createFakeStorage());
+
+    await expect(
+      service.signCurrentWeek(PROJECT_ID, {
+        ...SIGN_INPUT,
+        weekStartDate: new Date(Date.UTC(2026, 10, 23)),
+        excludedWorkOrderIds: ['wo-6'],
+      }),
+    ).rejects.toMatchObject({ code: 'WEEKLY_APPROVAL_NO_PENDING_WORK_ORDERS' });
+  });
+
+  it('weekgrenzen volgen de Belgische kalenderdag (zondag 23:30 lokale tijd hoort nog bij die week)', () => {
+    // Zondag 22/11 23:30 in Brussel = 22:30 UTC.
+    const { weekStartDate } = WeeklyApprovalService.weekBoundsOf(new Date('2026-11-22T22:30:00.000Z'));
+    expect(weekStartDate.toISOString().slice(0, 10)).toBe('2026-11-16');
+    // Maandag 23/11 00:30 in Brussel = zondag 23:30 UTC — al de volgende week.
+    const next = WeeklyApprovalService.weekBoundsOf(new Date('2026-11-22T23:30:00.000Z'));
+    expect(next.weekStartDate.toISOString().slice(0, 10)).toBe('2026-11-23');
   });
 });

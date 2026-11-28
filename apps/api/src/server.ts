@@ -1,3 +1,4 @@
+import './config/timezone'; // MOET eerst: zet de procestijdzone op Europe/Brussels (zie config/timezone.ts)
 import { Worker } from 'bullmq';
 import IORedis from 'ioredis';
 import { buildApp } from './app';

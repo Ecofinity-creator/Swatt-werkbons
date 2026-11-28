@@ -89,16 +89,25 @@ export default async function timeEntryRoutes(app: FastifyInstance): Promise<voi
   });
 
   /**
-   * Sectie 4. SUPERVISOR+, zelfde rechten als de rest van het werkbonnen-
-   * beheer (zie work-order.routes.ts). Enkel toegestaan zolang de gekoppelde
-   * werkbon nog DRAFT/READY_FOR_SIGNATURE is — zie TimeEntryService.correct().
+   * Sectie 4. SUPERVISOR+ voor elke registratie; sinds fase 39 ook de
+   * medewerker zelf voor zijn EIGEN registratie (klantmelding 26/11/2026:
+   * "ze vergat op 1 dag de pauze in te vullen ... dit kan niet aangepast
+   * worden"). Voor iedereen enkel zolang de gekoppelde werkbon nog
+   * DRAFT/READY_FOR_SIGNATURE is — zie TimeEntryService.correct(). Na
+   * ondertekening blijft dit onmogelijk (business rule 3).
    */
   app.post('/time-entries/:id/correct', { preHandler: [app.authenticate] }, async (request): Promise<TimeEntryResponseBody> => {
     const user = request.currentUser;
-    if (!user || !roleAtLeast(user.role, 'SUPERVISOR')) {
+    if (!user) {
       throw AuthErrors.insufficientRole();
     }
     const params = timeEntryIdParamsSchema.parse(request.params);
+    if (!roleAtLeast(user.role, 'SUPERVISOR')) {
+      const owner = await app.prisma.timeEntry.findUnique({ where: { id: params.id }, select: { employeeId: true } });
+      if (!owner || !user.employee || owner.employeeId !== user.employee.id) {
+        throw AuthErrors.insufficientRole();
+      }
+    }
     const body = correctTimeEntryBodySchema.parse(request.body);
 
     // Op vraag (4/9/2026, in het kader van de Belgische verplichte

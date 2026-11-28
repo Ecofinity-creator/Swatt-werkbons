@@ -11,8 +11,12 @@ import { TeamleaderApiError, type TeamleaderClient } from '../src/modules/teamle
  * gecachte `projectsModule` nog bij het vorige account hoorde.
  */
 
-function createFakePrisma(cachedModule: 'LEGACY' | 'PROJECTS_V2') {
-  const connection = { id: 'singleton', projectsModule: cachedModule as 'LEGACY' | 'PROJECTS_V2' | null };
+function createFakePrisma(cachedModule: 'LEGACY' | 'PROJECTS_V2', override: 'LEGACY' | 'PROJECTS_V2' | null = null) {
+  const connection = {
+    id: 'singleton',
+    projectsModule: cachedModule as 'LEGACY' | 'PROJECTS_V2' | null,
+    projectsModuleOverride: override,
+  };
   const prisma = {
     teamleaderConnection: {
       findUnique: async () => connection,
@@ -144,5 +148,23 @@ describe('ProjectSyncService — sync bij elke supervisor-login (klantvraag 7/10
     await expect(service.syncAll()).rejects.toBeInstanceOf(ApiError);
     fail = false;
     await expect(service.syncAll()).resolves.toMatchObject({ module: 'PROJECTS_V2' });
+  });
+  it('fase 39: een handmatige keuze (V2) wint van de cache en van de detectie', async () => {
+    const { prisma, connection } = createFakePrisma('LEGACY', 'PROJECTS_V2');
+    const calls: string[] = [];
+    // De detectie zou "legacy" zeggen — de admin koos expliciet V2.
+    const client = fakeClient('legacy', calls);
+    (client as unknown as { listAll: (endpoint: string) => Promise<unknown[]> }).listAll = async (endpoint: string) => {
+      calls.push(endpoint);
+      return [];
+    };
+    const service = new ProjectSyncService(prisma, client);
+
+    await expect(service.syncAll()).resolves.toMatchObject({ module: 'PROJECTS_V2' });
+
+    expect(calls).toContain('projects-v2/projects.list');
+    expect(calls).not.toContain('accounts.projects-v2-status');
+    expect(calls).not.toContain('projects.list');
+    expect(connection.projectsModule).toBe('PROJECTS_V2');
   });
 });

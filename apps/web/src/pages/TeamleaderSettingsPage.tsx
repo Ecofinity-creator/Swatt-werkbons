@@ -10,10 +10,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { teamleaderApi, usersApi } from '../api/client';
 import { ApiRequestError } from '../auth/AuthContext';
+import { TeamleaderProjectsModuleSection } from '../components/TeamleaderProjectsModuleSection';
 
 const PROJECTS_MODULE_LABELS: Record<string, string> = {
-  LEGACY: 'legacy projecten',
-  PROJECTS_V2: 'nieuwe projecten (projects-v2)',
+  LEGACY: 'V1 (oude projecten)',
+  PROJECTS_V2: 'V2 (nieuwe projecten)',
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -300,6 +301,8 @@ export function TeamleaderSettingsPage() {
         )}
       </section>
 
+      {status?.status === 'CONNECTED' && <TeamleaderProjectsModuleSection />}
+
       {status?.status === 'CONNECTED' && (
         <section className="mt-6 rounded-xl border border-neutral-800 bg-neutral-900 p-5">
           <p className="text-sm text-neutral-400">Projecten</p>
@@ -335,7 +338,7 @@ export function TeamleaderSettingsPage() {
 
       {status?.status === 'CONNECTED' && (
         <section className="mt-6 rounded-xl border border-neutral-800 bg-neutral-900 p-5">
-          <p className="text-sm text-neutral-400">Automatische milestone-aanmaak</p>
+          <p className="text-sm text-neutral-400">Automatische milestone-aanmaak (enkel V1)</p>
           <p className="mt-1 text-sm text-neutral-300">
             Wanneer een project (zie{' '}
             <Link to="/backoffice/projecten" className="underline">

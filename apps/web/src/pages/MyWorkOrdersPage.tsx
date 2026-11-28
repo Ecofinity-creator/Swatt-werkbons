@@ -68,7 +68,7 @@ export function MyWorkOrdersPage() {
                   <span className="block text-xs text-neutral-400">
                     {workOrder.customerName} — {workOrder.projectName}
                   </span>
-                  <span className="block text-xs text-neutral-500">{formatDate(workOrder.createdAt)}</span>
+                  <span className="block text-xs text-neutral-500">{formatDate(workOrder.workDate)}</span>
                 </span>
                 <StatusBadge status={workOrder.status} />
               </Link>

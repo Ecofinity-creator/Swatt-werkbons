@@ -1,4 +1,4 @@
-import type { MilestoneSummary, ProjectSummary } from '@swatt/shared-types';
+import type { MilestoneSummary, ProjectSummary, ProjectTaskSummary } from '@swatt/shared-types';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { projectsApi } from '../../api/client';
@@ -49,7 +49,7 @@ export function ProjectMilestonesPage() {
       <header className="mb-8 flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight">Projecten</h1>
-          <p className="text-xs font-medium uppercase tracking-[0.2em] text-swatt-gold-dark">Backoffice — werkbon-uren-milestone</p>
+          <p className="text-xs font-medium uppercase tracking-[0.2em] text-swatt-gold-dark">Backoffice — projecten</p>
         </div>
         <Link to="/" className="text-sm text-neutral-500 underline">
           Terug
@@ -107,7 +107,11 @@ export function ProjectMilestonesPage() {
               <KmPricingPanel key={`km-pricing-${selectedProject.id}`} project={selectedProject} onUpdated={loadProjects} />
               <WorkLocationPanel key={`work-location-${selectedProject.id}`} project={selectedProject} onUpdated={loadProjects} />
               <KmDistancePanel key={`km-${selectedProject.id}`} project={selectedProject} />
-              <MilestonePanel key={selectedProject.id} project={selectedProject} />
+              {selectedProject.teamleaderModule === 'PROJECTS_V2' ? (
+                <ProjectTaskPanel key={selectedProject.id} project={selectedProject} />
+              ) : (
+                <MilestonePanel key={selectedProject.id} project={selectedProject} />
+              )}
             </>
           ) : (
             <p className="rounded-xl border border-dashed border-neutral-300 p-5 text-sm text-neutral-500">
@@ -562,6 +566,109 @@ function SigningModePanel({ project, onUpdated }: { project: ProjectSummary; onU
           Ondertekening per week
         </label>
       </div>
+    </section>
+  );
+}
+
+/**
+ * Fase 39 — Projects V2 kent geen milestones (daar gaf "Milestones ophalen"
+ * een 403). De werkbon-uren gaan naar een projecttaak: een bestaande taak
+ * kiezen, of niets kiezen — dan zoekt of maakt de sync zelf de taak
+ * "Werkbon-uren (Uurivo)".
+ */
+function ProjectTaskPanel({ project }: { project: ProjectSummary }) {
+  const [tasks, setTasks] = useState<ProjectTaskSummary[] | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [selectedTaskTitle, setSelectedTaskTitle] = useState<string | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  async function handleSync() {
+    setIsSyncing(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const response = await projectsApi.tasks.sync(project.id);
+      setTasks(response.tasks);
+      setSelectedTaskId(response.selectedTaskTeamleaderId);
+      setSelectedTaskTitle(response.selectedTaskTitle);
+    } catch (err) {
+      setError(err instanceof ApiRequestError ? err.message : 'Ophalen van de taken is mislukt.');
+    } finally {
+      setIsSyncing(false);
+    }
+  }
+
+  async function handleSelect(teamleaderTaskId: string | null) {
+    setIsSaving(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const response = await projectsApi.tasks.select(project.id, teamleaderTaskId);
+      setSelectedTaskId(response.selectedTaskTeamleaderId);
+      setSelectedTaskTitle(response.selectedTaskTitle);
+      setSaved(true);
+    } catch (err) {
+      setError(err instanceof ApiRequestError ? err.message : 'Opslaan van de keuze is mislukt.');
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  return (
+    <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
+      <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-neutral-500">Werkbon-uren-taak (V2)</h2>
+      <p className="mb-1 text-sm text-neutral-500">
+        {project.customerName} — {project.name}
+      </p>
+      <p className="mb-4 text-sm text-neutral-500">
+        Op welke taak in Teamleader komen de uren van ondertekende werkbonnen?
+        {selectedTaskTitle && tasks === null && <> Nu: <strong>{selectedTaskTitle}</strong>.</>}
+      </p>
+
+      {error && <p className="mb-3 text-sm text-red-700">{error}</p>}
+      {saved && <p className="mb-3 text-sm text-emerald-700">Keuze opgeslagen.</p>}
+
+      <button
+        type="button"
+        onClick={() => void handleSync()}
+        disabled={isSyncing}
+        className="mb-4 rounded-lg border border-neutral-300 px-4 py-2 text-sm font-semibold text-neutral-700 disabled:opacity-60"
+      >
+        {isSyncing ? 'Bezig...' : tasks === null ? 'Taken ophalen uit Teamleader' : 'Opnieuw ophalen'}
+      </button>
+
+      {tasks !== null && (
+        <div className="flex flex-col gap-2">
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="radio"
+              name="project-task"
+              checked={selectedTaskId === null}
+              disabled={isSaving}
+              onChange={() => void handleSelect(null)}
+              className="h-4 w-4 accent-swatt-gold"
+            />
+            Geen keuze (taak "Werkbon-uren (Uurivo)" gebruiken of automatisch aanmaken)
+          </label>
+          {tasks.length === 0 && <p className="text-sm text-neutral-500">Dit project heeft nog geen taken in Teamleader.</p>}
+          {tasks.map((task) => (
+            <label key={task.teamleaderId} className="flex items-center gap-2 text-sm">
+              <input
+                type="radio"
+                name="project-task"
+                checked={selectedTaskId === task.teamleaderId}
+                disabled={isSaving}
+                onChange={() => void handleSelect(task.teamleaderId)}
+                className="h-4 w-4 accent-swatt-gold"
+              />
+              {task.title}
+            </label>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

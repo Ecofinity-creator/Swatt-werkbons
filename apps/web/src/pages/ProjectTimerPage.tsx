@@ -23,6 +23,9 @@ import { enqueueOutboxItem, isNetworkError } from '../offline/outbox';
  * opgeslagen tijdsregistratie nooit "verliezen" — vandaar `workOrderError` +
  * een expliciete herprobeer-knop i.p.v. de hele stop-actie te laten falen.
  */
+/** Fase 39 — onder deze duur bieden we na STOP meteen "per ongeluk gestart? verwijderen" aan. */
+const ACCIDENTAL_STOP_SECONDS = 60;
+
 interface StoppedSummary {
   elapsedSeconds: number;
   description: string | null;
@@ -66,6 +69,21 @@ export function ProjectTimerPage() {
   const [showStopForm, setShowStopForm] = useState(false);
   const [description, setDescription] = useState('');
   const [stoppedSummary, setStoppedSummary] = useState<StoppedSummary | null>(null);
+  const [isDiscarding, setIsDiscarding] = useState(false);
+  const [discardError, setDiscardError] = useState<string | null>(null);
+
+  async function handleDiscardAccidental(workOrderId: string) {
+    setIsDiscarding(true);
+    setDiscardError(null);
+    try {
+      await workOrdersApi.discard(workOrderId);
+      setStoppedSummary(null);
+    } catch (err) {
+      setDiscardError(err instanceof ApiRequestError ? err.message : 'Verwijderen is mislukt.');
+    } finally {
+      setIsDiscarding(false);
+    }
+  }
   const [isCreatingWorkOrder, setIsCreatingWorkOrder] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -518,14 +536,35 @@ export function ProjectTimerPage() {
             <div className="w-full rounded-lg bg-neutral-800 px-4 py-3">
               <p className="text-xs uppercase tracking-wide text-neutral-400">Werkbon</p>
               <p className="text-lg font-bold text-white">{stoppedSummary.workOrderNumber}</p>
-              {stoppedSummary.workOrderId && (
+              {stoppedSummary.workOrderId && stoppedSummary.elapsedSeconds < ACCIDENTAL_STOP_SECONDS ? (
+                // Fase 39 — klantmelding 26/11/2026: "per ongeluk op start en
+                // direct weer stop ... werkbon van 0 minuten". Meteen een uitweg.
+                <div className="mt-3 flex flex-col gap-2">
+                  <p className="text-sm text-amber-300">Minder dan een minuut — per ongeluk gestart?</p>
+                  {discardError && <p className="text-sm text-red-300">{discardError}</p>}
+                  <button
+                    type="button"
+                    onClick={() => void handleDiscardAccidental(stoppedSummary.workOrderId!)}
+                    disabled={isDiscarding}
+                    className="rounded-lg bg-swatt-gold px-4 py-3 text-sm font-bold text-swatt-black disabled:opacity-60"
+                  >
+                    {isDiscarding ? 'Bezig...' : 'Ja, verwijder deze werkbon'}
+                  </button>
+                  <Link
+                    to={`/werkbonnen/${stoppedSummary.workOrderId}`}
+                    className="rounded-lg border border-neutral-600 px-4 py-3 text-center text-sm font-semibold text-neutral-200"
+                  >
+                    Nee, werkbon toch afwerken →
+                  </Link>
+                </div>
+              ) : stoppedSummary.workOrderId ? (
                 <Link
                   to={`/werkbonnen/${stoppedSummary.workOrderId}`}
                   className="mt-3 block rounded-lg bg-swatt-gold px-4 py-3 text-center text-sm font-bold text-swatt-black"
                 >
                   Werkbon afwerken (foto&apos;s &amp; handtekening) →
                 </Link>
-              )}
+              ) : null}
             </div>
           ) : stoppedSummary.workOrderError ? (
             <div className="w-full rounded-lg bg-red-950 px-4 py-3 text-sm text-red-300">

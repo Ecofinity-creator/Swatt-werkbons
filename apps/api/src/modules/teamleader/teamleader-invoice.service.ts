@@ -4,6 +4,7 @@ import { computeRatePercent, splitEffectiveHours } from '../rates/rate-calculati
 import { TEAMLEADER_CONNECTION_SINGLETON_ID } from './teamleader-auth.service';
 import { TeamleaderApiError, type TeamleaderClient } from './teamleader-client.service';
 import type { SyncResult } from './time-tracking-sync.service';
+import { localDateKey } from '../../config/timezone';
 
 interface InvoicesDraftResponse {
   data: { id: string };
@@ -570,7 +571,7 @@ function buildLineItem(hours: number, baseRateCents: number, ratePercent: number
 }
 
 function dayKeyOf(date: Date): string {
-  return date.toISOString().slice(0, 10);
+  return localDateKey(date);
 }
 
 /** ISO-8601-weeknummer (maandag als eerste dag) — "YYYY-Wnn", tijdzone-onafhankelijk genoeg voor weekbucketing van werkuren. */

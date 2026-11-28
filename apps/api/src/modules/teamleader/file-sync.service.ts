@@ -16,6 +16,9 @@ interface FilesListRow {
 
 const WITH_PROJECT = { include: { project: true } } as const;
 
+/** Fase 39 — korte wachttijd vóór een tweede `files.list`-controle na de upload. */
+const UPLOAD_VERIFY_DELAY_MS = 2000;
+
 /**
  * Phase 9 — sectie 13/31: upload van de (Phase 8-)PDF naar het gekoppelde
  * Teamleader-project. Twee stappen, exact zoals gedocumenteerd in het
@@ -73,6 +76,20 @@ export class FileSyncService {
     const fileName = workOrder.pdfFileName ?? `${workOrder.workOrderNumber}.pdf`;
 
     try {
+      // Fase 39 — idempotent: werd deze werkbon nog nooit succesvol geüpload,
+      // maar staat er toch al een bestand met exact deze naam bij het project
+      // (een vorige poging kwam aan, maar werd niet als geslaagd herkend), dan
+      // hergebruiken we dat i.p.v. een tweede exemplaar te uploaden. Bewust
+      // niet bij een werkbon die al een teamleaderFileId heeft: dat is een
+      // nieuwe versie die het vorige bestand moet vervangen (business rule 6).
+      if (!workOrder.teamleaderFileId) {
+        const alreadyUploadedId = await this.findUploadedFileId(subjectType, workOrder.project.teamleaderId, fileName);
+        if (alreadyUploadedId) {
+          await this.markUploaded(workOrderId, alreadyUploadedId);
+          return { success: true, message: null };
+        }
+      }
+
       const file = await this.storage.read(workOrder.pdfFileKey);
 
       const uploadRequest = await this.client.post<FilesUploadResponse>('files.upload', {
@@ -84,6 +101,21 @@ export class FileSyncService {
       let teamleaderFileId = await this.postFileBytes(uploadRequest.data.location, file.data, file.mimeType);
       if (!teamleaderFileId) {
         teamleaderFileId = await this.findUploadedFileId(subjectType, workOrder.project.teamleaderId, fileName);
+      }
+      if (!teamleaderFileId) {
+        // Teamleader verwerkt een upload soms met een korte vertraging.
+        await new Promise((resolve) => setTimeout(resolve, UPLOAD_VERIFY_DELAY_MS));
+        teamleaderFileId = await this.findUploadedFileId(subjectType, workOrder.project.teamleaderId, fileName);
+      }
+      // Fase 39 — klantmelding 26/11/2026: "Er staat wel geüpload, maar dat
+      // zien we nergens in Teamleader." Vroeger werd een upload als geslaagd
+      // gemarkeerd zodra stap 2 geen fout gaf, ook als het bestand daarna
+      // nergens terug te vinden was. Nu enkel "Geüpload" als Teamleader het
+      // bestand effectief bij het project toont.
+      if (!teamleaderFileId) {
+        throw new Error(
+          `Teamleader aanvaardde het bestand, maar het staat niet bij het project (gezocht als ${subjectType === 'nextgenProject' ? 'V2-project' : 'V1-project'} "${fileName}"). Controleer in Instellingen → Teamleader-integratie of de juiste projectenmodule (V1/V2) gekozen is.`,
+        );
       }
 
       // Business rule 6: hoogstens één actieve Teamleader-file per werkbon —
@@ -99,15 +131,7 @@ export class FileSyncService {
         }
       }
 
-      await this.prisma.workOrder.update({
-        where: { id: workOrderId },
-        data: {
-          teamleaderUploadStatus: 'TEAMLEADER_UPLOADED',
-          teamleaderFileId,
-          teamleaderUploadedAt: new Date(),
-          teamleaderUploadError: null,
-        },
-      });
+      await this.markUploaded(workOrderId, teamleaderFileId);
       return { success: true, message: null };
     } catch (err) {
       const message =
@@ -119,6 +143,18 @@ export class FileSyncService {
       await this.markFailed(workOrderId, message);
       return { success: false, message };
     }
+  }
+
+  private async markUploaded(workOrderId: string, teamleaderFileId: string): Promise<void> {
+    await this.prisma.workOrder.update({
+      where: { id: workOrderId },
+      data: {
+        teamleaderUploadStatus: 'TEAMLEADER_UPLOADED',
+        teamleaderFileId,
+        teamleaderUploadedAt: new Date(),
+        teamleaderUploadError: null,
+      },
+    });
   }
 
   private async markFailed(workOrderId: string, message: string): Promise<void> {

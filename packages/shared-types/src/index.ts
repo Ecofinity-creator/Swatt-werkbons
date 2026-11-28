@@ -184,6 +184,8 @@ export interface UpdateUserResponseBody {
 export interface ProjectSummary {
   id: string;
   teamleaderId: string;
+  /** Fase 39 — uit welke Teamleader-projectenmodule dit project komt (V1 = LEGACY → milestones, V2 = PROJECTS_V2 → projecttaak). */
+  teamleaderModule: 'LEGACY' | 'PROJECTS_V2';
   projectNumber: string | null;
   name: string;
   description: string | null;
@@ -353,6 +355,14 @@ export interface PendingWeekResponseBody {
   kmAmountCentsPerWorkOrder: number | null;
   /** Aantal openstaande werkbonnen deze week op dit project (over alle medewerkers heen) — zie de toelichting bij kmAmountCentsPerWorkOrder. */
   pendingWorkOrderCount: number;
+  /** Fase 39 — alle weken (volgens gewerkte datum) met openstaande werkbonnen op dit project, oudste eerst. */
+  availableWeeks: PendingWeekOptionSummary[];
+}
+
+export interface PendingWeekOptionSummary {
+  weekStartDate: string;
+  weekEndDate: string;
+  workOrderCount: number;
 }
 
 /** Body van POST /weekly-approvals/:projectId/sign — zelfde velden als het bestaande /work-orders/:id/sign, nu voor de hele lopende week. */
@@ -364,6 +374,10 @@ export interface SignWeekBody {
   mimeType: 'image/png';
   /** Klantvraag 10/9/2026 — zie de toelichting bij SignWorkOrderBody.kmDistanceOneWayMetersOverrideKm hieronder, hier toegepast op de hele week-batch. */
   kmDistanceOneWayMetersOverrideKm?: number | null;
+  /** Fase 39 — "YYYY-MM-DD" van de maandag van de te tekenen week; weglaten = oudste openstaande week. */
+  weekStartDate?: string;
+  /** Fase 39 — werkbonnen die de klant (nog) niet goedkeurt; die blijven openstaan. */
+  excludedWorkOrderIds?: string[];
 }
 
 export interface WeeklyApprovalSummary {
@@ -786,6 +800,45 @@ export interface SelectProjectMilestoneResponseBody {
   selectedMilestoneId: string | null;
 }
 
+/** Fase 39 — één taak van een Projects V2-project (live opgehaald, geen lokale cache). */
+export interface ProjectTaskSummary {
+  teamleaderId: string;
+  title: string;
+  status: string;
+}
+
+/** Response van POST /admin/projects/:id/tasks/sync. */
+export interface ProjectTasksResponseBody {
+  tasks: ProjectTaskSummary[];
+  /** De taak die nu de werkbon-uren ontvangt; `null` = nog niets gekozen (de sync zoekt of maakt dan "Werkbon-uren (Uurivo)"). */
+  selectedTaskTeamleaderId: string | null;
+  selectedTaskTitle: string | null;
+}
+
+/** Body van POST /admin/projects/:id/tasks/select. */
+export interface SelectProjectTaskBody {
+  teamleaderTaskId: string | null;
+}
+
+export interface SelectProjectTaskResponseBody {
+  selectedTaskTeamleaderId: string | null;
+  selectedTaskTitle: string | null;
+}
+
+/**
+ * Fase 39 — GET/POST /admin/teamleader/projects-module. `override` = keuze
+ * van de admin (`null` = automatisch detecteren); `active` = de module die de
+ * app op dit moment effectief gebruikt (`null` = nog niet bepaald).
+ */
+export interface TeamleaderProjectsModuleResponseBody {
+  override: TeamleaderProjectsModule | null;
+  active: TeamleaderProjectsModule | null;
+}
+
+export interface UpdateTeamleaderProjectsModuleBody {
+  override: TeamleaderProjectsModule | null;
+}
+
 /** Eén Teamleader-gebruiker zoals live opgehaald via `users.list` (GET /admin/teamleader/users) — geen lokale cache/tabel, zie teamleader-user.service.ts. */
 export interface TeamleaderUserOption {
   id: string;
@@ -961,6 +1014,8 @@ export interface WorkOrderOverviewItemSummary {
   workOrderNumber: string;
   status: WorkOrderStatus;
   createdAt: string;
+  /** Fase 39 — gewerkte datum: vroegste begin van de tijdregistraties (anders createdAt). Uren kunnen achteraf ingegeven worden. */
+  workDate: string;
   projectId: string;
   projectName: string;
   projectNumber: string | null;

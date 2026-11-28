@@ -31,26 +31,85 @@ export const SignatureCanvas = forwardRef<SignatureCanvasHandle, SignatureCanvas
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    let lastCssWidth = 0;
+    let lastCssHeight = 0;
+
+    const applyStyle = (context: CanvasRenderingContext2D) => {
+      context.lineWidth = 2.5;
+      context.lineCap = 'round';
+      context.lineJoin = 'round';
+      context.strokeStyle = '#111111';
+      context.fillStyle = '#111111';
+    };
+
+    /**
+     * Fase 39 — klantmelding 26/11/2026: "Op de gsm kon niet ondertekend
+     * worden, op het witte veld konden we niet schrijven. Op de computer wel."
+     * Oorzaak: dit luisterde op `window.resize`, en op een gsm vuurt die
+     * telkens de adresbalk in-/uitschuift tijdens het scrollen en wanneer het
+     * toetsenbord (naam klant) opent of sluit. Elke keer werd het canvas
+     * leeggemaakt en als "niet getekend" gemarkeerd. Nu:
+     *  - enkel herschalen als het canvas zelf effectief van grootte verandert
+     *    (ResizeObserver op het element, niet op het venster);
+     *  - een bestaande handtekening blijft behouden (wordt herschaald
+     *    teruggezet i.p.v. gewist).
+     */
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
-      const ratio = window.devicePixelRatio || 1;
-      canvas.width = Math.max(1, Math.round(rect.width * ratio));
-      canvas.height = Math.max(1, Math.round(rect.height * ratio));
-      const context = canvas.getContext('2d');
-      if (context) {
-        context.scale(ratio, ratio);
-        context.lineWidth = 2.5;
-        context.lineCap = 'round';
-        context.lineJoin = 'round';
-        context.strokeStyle = '#111111';
+      const cssWidth = Math.round(rect.width);
+      const cssHeight = Math.round(rect.height);
+      if (cssWidth === 0 || cssHeight === 0) return;
+      if (cssWidth === lastCssWidth && cssHeight === lastCssHeight) return;
+
+      let snapshot: HTMLCanvasElement | null = null;
+      if (hasDrawnRef.current && canvas.width > 0 && canvas.height > 0) {
+        snapshot = document.createElement('canvas');
+        snapshot.width = canvas.width;
+        snapshot.height = canvas.height;
+        snapshot.getContext('2d')?.drawImage(canvas, 0, 0);
       }
-      // Een resize (bv. schermrotatie) wist het canvas onvermijdelijk — dat is
-      // aanvaardbaar: de gebruiker tekent pas vlak vóór het bevestigen.
-      hasDrawnRef.current = false;
+
+      const ratio = window.devicePixelRatio || 1;
+      canvas.width = Math.max(1, Math.round(cssWidth * ratio));
+      canvas.height = Math.max(1, Math.round(cssHeight * ratio));
+      lastCssWidth = cssWidth;
+      lastCssHeight = cssHeight;
+      const context = canvas.getContext('2d');
+      if (!context) return;
+      if (snapshot) {
+        context.drawImage(snapshot, 0, 0, canvas.width, canvas.height);
+      }
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      applyStyle(context);
     };
+
     resize();
-    window.addEventListener('resize', resize);
-    return () => window.removeEventListener('resize', resize);
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(() => resize());
+      observer.observe(canvas);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('orientationchange', resize);
+    return () => window.removeEventListener('orientationchange', resize);
+  }, []);
+
+  /**
+   * Fase 39 — extra vangnet voor oudere iOS-versies die `touch-action: none`
+   * niet altijd respecteren: native (niet-passieve) touch-listeners die het
+   * scrollen van de pagina tegenhouden zolang er op het canvas getekend wordt.
+   */
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const preventScroll = (event: TouchEvent) => {
+      if (event.cancelable) event.preventDefault();
+    };
+    canvas.addEventListener('touchstart', preventScroll, { passive: false });
+    canvas.addEventListener('touchmove', preventScroll, { passive: false });
+    return () => {
+      canvas.removeEventListener('touchstart', preventScroll);
+      canvas.removeEventListener('touchmove', preventScroll);
+    };
   }, []);
 
   useImperativeHandle(ref, () => ({
@@ -58,8 +117,10 @@ export const SignatureCanvas = forwardRef<SignatureCanvasHandle, SignatureCanvas
       const canvas = canvasRef.current;
       const context = canvas?.getContext('2d');
       if (canvas && context) {
-        const ratio = window.devicePixelRatio || 1;
-        context.clearRect(0, 0, canvas.width / ratio, canvas.height / ratio);
+        context.save();
+        context.setTransform(1, 0, 0, 1, 0, 0);
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        context.restore();
       }
       hasDrawnRef.current = false;
     },
@@ -73,13 +134,28 @@ export const SignatureCanvas = forwardRef<SignatureCanvasHandle, SignatureCanvas
   }
 
   function handlePointerDown(event: React.PointerEvent<HTMLCanvasElement>) {
-    event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Sommige mobiele browsers weigeren pointer capture — tekenen werkt ook zonder.
+    }
     isDrawingRef.current = true;
-    lastPointRef.current = pointFromEvent(event);
+    const point = pointFromEvent(event);
+    lastPointRef.current = point;
+    const context = canvasRef.current?.getContext('2d');
+    if (context) {
+      context.beginPath();
+      context.arc(point.x, point.y, 1.25, 0, Math.PI * 2);
+      context.fill();
+      hasDrawnRef.current = true;
+      onChange?.();
+    }
   }
 
   function handlePointerMove(event: React.PointerEvent<HTMLCanvasElement>) {
     if (!isDrawingRef.current) return;
+    event.preventDefault();
     const canvas = canvasRef.current;
     const context = canvas?.getContext('2d');
     const from = lastPointRef.current;
@@ -109,7 +185,9 @@ export const SignatureCanvas = forwardRef<SignatureCanvasHandle, SignatureCanvas
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      className="h-48 w-full touch-none rounded-lg bg-white"
+      onContextMenu={(event) => event.preventDefault()}
+      style={{ WebkitUserSelect: 'none', WebkitTouchCallout: 'none' } as React.CSSProperties}
+      className="relative z-10 block h-48 w-full touch-none select-none rounded-lg bg-white"
       aria-label="Handtekening — teken hier met je vinger of stylus"
     />
   );

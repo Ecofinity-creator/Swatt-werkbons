@@ -4,7 +4,10 @@ import type {
   MilestoneSummary,
   MilestoneSyncResponseBody,
   ProjectSummary,
+  ProjectTasksResponseBody,
   SelectProjectMilestoneBody,
+  SelectProjectTaskBody,
+  SelectProjectTaskResponseBody,
   SelectProjectMilestoneResponseBody,
   UpdateProjectHourlyRateResponseBody,
   UpdateProjectInvoicingEnabledBody,
@@ -24,6 +27,7 @@ import {
   projectAssignmentBodySchema,
   projectIdParamsSchema,
   selectProjectMilestoneBodySchema,
+  selectProjectTaskBodySchema,
   updateProjectHourlyRateBodySchema,
   updateProjectInvoicingEnabledBodySchema,
   updateProjectKmSettingsBodySchema,
@@ -207,6 +211,37 @@ export default async function projectRoutes(app: FastifyInstance): Promise<void>
       const body: SelectProjectMilestoneBody = selectProjectMilestoneBodySchema.parse(request.body);
       await app.milestoneSyncService.setProjectMilestone(params.id, body.milestoneId);
       return { selectedMilestoneId: body.milestoneId };
+    },
+  );
+
+  /**
+   * Fase 39 — Projects V2 kent geen milestones: de werkbon-uren gaan naar een
+   * projecttaak. Live opgevraagd (zie ProjectTaskSyncService), SUPERVISOR+
+   * zoals de milestone-routes hierboven.
+   */
+  app.post(
+    '/admin/projects/:id/tasks/sync',
+    { preHandler: [app.authenticate, requireRole('SUPERVISOR')] },
+    async (request): Promise<ProjectTasksResponseBody> => {
+      const params = projectIdParamsSchema.parse(request.params);
+      const tasks = await app.projectTaskSyncService.listTasksForProject(params.id);
+      const project = await app.prisma.project.findUniqueOrThrow({ where: { id: params.id } });
+      return {
+        tasks,
+        selectedTaskTeamleaderId: project.timeTrackingTaskTeamleaderId,
+        selectedTaskTitle: project.timeTrackingTaskTitle,
+      };
+    },
+  );
+
+  app.post(
+    '/admin/projects/:id/tasks/select',
+    { preHandler: [app.authenticate, requireRole('SUPERVISOR')] },
+    async (request): Promise<SelectProjectTaskResponseBody> => {
+      const params = projectIdParamsSchema.parse(request.params);
+      const body: SelectProjectTaskBody = selectProjectTaskBodySchema.parse(request.body);
+      const selected = await app.projectTaskSyncService.setProjectTask(params.id, body.teamleaderTaskId);
+      return { selectedTaskTeamleaderId: selected?.teamleaderId ?? null, selectedTaskTitle: selected?.title ?? null };
     },
   );
 
@@ -426,6 +461,7 @@ async function assertProjectExists(app: FastifyInstance, projectId: string): Pro
 function toProjectSummary(project: {
   id: string;
   teamleaderId: string;
+  teamleaderModule: 'LEGACY' | 'PROJECTS_V2';
   projectNumber: string | null;
   name: string;
   description: string | null;
@@ -457,6 +493,7 @@ function toProjectSummary(project: {
   return {
     id: project.id,
     teamleaderId: project.teamleaderId,
+    teamleaderModule: project.teamleaderModule,
     projectNumber: project.projectNumber,
     name: project.name,
     description: project.description,

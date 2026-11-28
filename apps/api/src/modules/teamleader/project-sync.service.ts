@@ -425,6 +425,17 @@ export class ProjectSyncService {
     const connection = await this.prisma.teamleaderConnection.findUnique({
       where: { id: TEAMLEADER_CONNECTION_SINGLETON_ID },
     });
+    // Fase 39 — een handmatige keuze door de admin wint altijd, ook bij een
+    // gevraagde herdetectie: de admin heeft bewust gekozen.
+    if (connection?.projectsModuleOverride) {
+      if (connection.projectsModule !== connection.projectsModuleOverride) {
+        await this.prisma.teamleaderConnection.update({
+          where: { id: TEAMLEADER_CONNECTION_SINGLETON_ID },
+          data: { projectsModule: connection.projectsModuleOverride },
+        });
+      }
+      return connection.projectsModuleOverride;
+    }
     if (connection?.projectsModule && !forceRedetect) {
       return connection.projectsModule;
     }

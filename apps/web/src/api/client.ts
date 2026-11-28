@@ -1,4 +1,8 @@
 import type {
+  ProjectTasksResponseBody,
+  SelectProjectTaskResponseBody,
+  TeamleaderProjectsModule,
+  TeamleaderProjectsModuleResponseBody,
   ActiveTimeEntryResponseBody,
   AddWorkOrderPhotoBody,
   ApiErrorBody,
@@ -277,6 +281,15 @@ export const teamleaderApi = {
     window.location.href = `${TEAMLEADER_DIRECT_API_URL}/teamleader/oauth/authorize?token=${encodeURIComponent(token)}`;
   },
   syncProjects: () => request<ProjectSyncResponseBody>('/admin/teamleader/sync/projects', { method: 'POST' }),
+  /** Fase 39 — handmatige keuze V1 (legacy) / V2 / automatisch. ADMIN-only. */
+  projectsModule: {
+    get: () => request<TeamleaderProjectsModuleResponseBody>('/admin/teamleader/projects-module', { method: 'GET' }),
+    update: (override: TeamleaderProjectsModule | null) =>
+      request<TeamleaderProjectsModuleResponseBody>('/admin/teamleader/projects-module', {
+        method: 'POST',
+        body: JSON.stringify({ override }),
+      }),
+  },
   /**
    * Phase 9 — instelling voor automatische milestone-aanmaak (sectie 14,
    * `milestones.create`'s verplichte `responsible_user_id`), zie
@@ -378,6 +391,9 @@ export const timeEntriesApi = {
     request<TimeEntryResponseBody>('/time-entries/start-general', { method: 'POST', body: JSON.stringify(body) }),
   /** Eigen, al gestopte niet-projectgebonden registraties — zie MyWorkOrdersPage.tsx. */
   listMineGeneral: () => request<ListGeneralTimeEntriesResponseBody>('/time-entries/mine-general', { method: 'GET' }),
+  /** Fase 39 — begin/einde/pauze aanpassen zolang de werkbon niet ondertekend is (eigen registratie, of SUPERVISOR+). */
+  correct: (timeEntryId: string, body: { startedAt: string; endedAt: string; pausedMinutes: number }) =>
+    request<TimeEntryResponseBody>(`/time-entries/${timeEntryId}/correct`, { method: 'POST', body: JSON.stringify(body) }),
 };
 
 /**
@@ -415,6 +431,12 @@ export const workOrdersApi = {
     return request<ListWorkOrdersOverviewResponseBody>(`/admin/work-orders${query ? `?${query}` : ''}`, { method: 'GET' });
   },
   get: (workOrderId: string) => request<WorkOrderResponseBody>(`/work-orders/${workOrderId}`, { method: 'GET' }),
+  /** Fase 39 — ondertekende werkbon heropenen (SUPERVISOR+). Bij weekondertekening gaat de hele week open. */
+  reopen: (workOrderId: string) =>
+    request<WorkOrderResponseBody>(`/work-orders/${workOrderId}/reopen`, { method: 'POST' }),
+  /** Fase 39 — niet-ondertekende werkbon verwijderen (medewerker: enkel < 5 min; SUPERVISOR+: elke DRAFT). */
+  discard: (workOrderId: string) =>
+    request<{ success: boolean }>(`/work-orders/${workOrderId}/discard`, { method: 'POST' }),
   /** Phase 7 — verplichte klanthandtekening (sectie 10). Zet de werkbon DRAFT → SIGNED. */
   sign: (workOrderId: string, body: SignWorkOrderBody) =>
     request<WorkOrderResponseBody>(`/work-orders/${workOrderId}/sign`, { method: 'POST', body: JSON.stringify(body) }),
@@ -504,12 +526,13 @@ export const auditLogApi = {
  * (zie WorkOrderSummary.projectSigningMode).
  */
 export const weeklyApprovalApi = {
-  /** Openstaande werkbonnen van de LOPENDE week op dit project waarbij de ingelogde medewerker betrokken is. */
-  pendingWeek: (projectId: string) =>
-    request<PendingWeekResponseBody>(`/work-orders/pending-week?projectId=${encodeURIComponent(projectId)}`, {
-      method: 'GET',
-    }),
-  /** Tekent in één keer alle openstaande werkbonnen van de lopende week op dit project (over alle medewerkers heen). */
+  /** Openstaande werkbonnen van één gewerkte week op dit project (fase 39: standaard de oudste openstaande week). */
+  pendingWeek: (projectId: string, weekStartDate?: string) =>
+    request<PendingWeekResponseBody>(
+      `/work-orders/pending-week?projectId=${encodeURIComponent(projectId)}${weekStartDate ? `&weekStartDate=${weekStartDate}` : ''}`,
+      { method: 'GET' },
+    ),
+  /** Tekent in één keer de openstaande werkbonnen van de gekozen week op dit project (min. de uitgesloten werkbonnen). */
   signWeek: (projectId: string, body: SignWeekBody) =>
     request<SignWeekResponseBody>(`/weekly-approvals/${projectId}/sign`, { method: 'POST', body: JSON.stringify(body) }),
 };
@@ -675,6 +698,16 @@ export const projectsApi = {
       request<SelectProjectMilestoneResponseBody>(`/admin/projects/${projectId}/milestones/select`, {
         method: 'POST',
         body: JSON.stringify({ milestoneId }),
+      }),
+  },
+  /** Fase 39 — Projects V2: de projecttaak die de werkbon-uren ontvangt (V2 kent geen milestones). */
+  tasks: {
+    sync: (projectId: string) =>
+      request<ProjectTasksResponseBody>(`/admin/projects/${projectId}/tasks/sync`, { method: 'POST' }),
+    select: (projectId: string, teamleaderTaskId: string | null) =>
+      request<SelectProjectTaskResponseBody>(`/admin/projects/${projectId}/tasks/select`, {
+        method: 'POST',
+        body: JSON.stringify({ teamleaderTaskId }),
       }),
   },
   /** Phase 12, deel C (sectie 3) — facturatie uitschakelen per project (enkel nacalculatie). ADMIN-only. */

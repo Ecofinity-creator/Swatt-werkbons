@@ -1,3 +1,4 @@
+import '../config/timezone'; // MOET eerst: zet de procestijdzone op Europe/Brussels (zie config/timezone.ts)
 import IORedis from 'ioredis';
 import { PrismaClient } from '@prisma/client';
 import { Worker } from 'bullmq';
@@ -6,6 +7,7 @@ import { DatabaseStorageService } from '../modules/storage/storage.service';
 import { SyncJobService } from '../modules/sync/sync-job.service';
 import { FileSyncService } from '../modules/teamleader/file-sync.service';
 import { MilestoneSyncService } from '../modules/teamleader/milestone-sync.service';
+import { ProjectTaskSyncService } from '../modules/teamleader/project-task-sync.service';
 import { TeamleaderAuthService } from '../modules/teamleader/teamleader-auth.service';
 import { TeamleaderClient } from '../modules/teamleader/teamleader-client.service';
 import { TimeTrackingSyncService } from '../modules/teamleader/time-tracking-sync.service';
@@ -25,7 +27,8 @@ async function main(): Promise<void> {
   const teamleaderClient = new TeamleaderClient(teamleaderAuthService);
   const storage = new DatabaseStorageService(prisma);
   const milestoneSyncService = new MilestoneSyncService(prisma, teamleaderClient);
-  const timeTrackingSyncService = new TimeTrackingSyncService(prisma, teamleaderClient, milestoneSyncService);
+  const projectTaskSyncService = new ProjectTaskSyncService(prisma, teamleaderClient);
+  const timeTrackingSyncService = new TimeTrackingSyncService(prisma, teamleaderClient, milestoneSyncService, projectTaskSyncService);
   const fileSyncService = new FileSyncService(prisma, teamleaderClient, storage);
   const syncJobService = new SyncJobService(prisma, timeTrackingSyncService, fileSyncService);
 

@@ -194,11 +194,16 @@ describe('FileSyncService', () => {
       teamleaderFileId: null,
       project: { teamleaderId: 'tl-p1', teamleaderModule: 'LEGACY' },
     });
+    // Eerste files.list (fase 39: controle vóór de upload) = nog niets; daarna wel.
+    let listCalls = 0;
     const client = fakeClient({
-      listAll: async () => [
-        { id: 'tl-gevonden-oud', name: 'WB-2026-000123.pdf', updated_at: '2026-08-20T10:00:00Z' },
-        { id: 'tl-gevonden-nieuw', name: 'WB-2026-000123.pdf', updated_at: '2026-08-24T10:00:00Z' },
-      ],
+      listAll: async () =>
+        listCalls++ === 0
+          ? []
+          : [
+              { id: 'tl-gevonden-oud', name: 'WB-2026-000123.pdf', updated_at: '2026-08-20T10:00:00Z' },
+              { id: 'tl-gevonden-nieuw', name: 'WB-2026-000123.pdf', updated_at: '2026-08-24T10:00:00Z' },
+            ],
     });
     const service = new FileSyncService(prisma, client, fakeStorage());
 
@@ -228,5 +233,50 @@ describe('FileSyncService', () => {
     expect(result.success).toBe(false);
     expect(getRow().teamleaderUploadStatus).toBe('TEAMLEADER_UPLOAD_FAILED');
     expect(getRow().teamleaderUploadError).toBeTruthy();
+  });
+
+  it('fase 39: markeert NIET als geüpload wanneer het bestand na de upload nergens bij het project staat', async () => {
+    fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({}), text: async () => '{}' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { prisma, getRow } = createFakePrisma({
+      id: 'wo1',
+      pdfStatus: 'PDF_READY',
+      pdfFileKey: 'file-key-1',
+      pdfFileName: 'WB-2026-000123.pdf',
+      workOrderNumber: 'WB-2026-000123',
+      teamleaderFileId: null,
+      project: { teamleaderId: 'tl-p1', teamleaderModule: 'PROJECTS_V2' },
+    });
+    const service = new FileSyncService(prisma, fakeClient(), fakeStorage());
+
+    const result = await service.uploadPdf('wo1');
+
+    expect(result.success).toBe(false);
+    expect(getRow().teamleaderUploadStatus).toBe('TEAMLEADER_UPLOAD_FAILED');
+    expect(getRow().teamleaderUploadError).toContain('staat niet bij het project');
+  }, 10_000);
+
+  it('fase 39: uploadt geen tweede exemplaar als het bestand al bij het project staat', async () => {
+    stubFetchOk();
+    const { prisma, getRow } = createFakePrisma({
+      id: 'wo1',
+      pdfStatus: 'PDF_READY',
+      pdfFileKey: 'file-key-1',
+      pdfFileName: 'WB-2026-000123.pdf',
+      workOrderNumber: 'WB-2026-000123',
+      teamleaderFileId: null,
+      project: { teamleaderId: 'tl-p1', teamleaderModule: 'PROJECTS_V2' },
+    });
+    const client = fakeClient({
+      listAll: async () => [{ id: 'tl-bestaand', name: 'WB-2026-000123.pdf', updated_at: '2026-11-26T10:00:00Z' }],
+    });
+    const service = new FileSyncService(prisma, client, fakeStorage());
+
+    const result = await service.uploadPdf('wo1');
+
+    expect(result.success).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(client.post).not.toHaveBeenCalledWith('files.upload', expect.anything());
+    expect(getRow().teamleaderFileId).toBe('tl-bestaand');
   });
 });

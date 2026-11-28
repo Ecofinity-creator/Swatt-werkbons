@@ -1,7 +1,11 @@
 import { z } from 'zod';
 
+/** Fase 39 — "YYYY-MM-DD" van de maandag van een week. */
+const weekStartDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ongeldige weekdatum.');
+
 export const pendingWeekQuerySchema = z.object({
   projectId: z.string().uuid(),
+  weekStartDate: weekStartDateSchema.optional(),
 });
 
 export const projectIdParamsSchema = z.object({
@@ -32,4 +36,8 @@ export const signWeekBodySchema = z.object({
   signatureDataBase64: base64ImageSchema(2.8 * 1024 * 1024),
   /** Klantvraag 10/9/2026 — zie de toelichting bij signWorkOrderBodySchema in work-order.schemas.ts, hier toegepast op de hele week-batch. */
   kmDistanceOneWayMetersOverrideKm: z.number().min(0).max(500).nullable().optional(),
+  /** Fase 39 — welke week (maandag); weglaten = oudste openstaande week. */
+  weekStartDate: weekStartDateSchema.optional(),
+  /** Fase 39 — werkbonnen die de klant (nog) niet goedkeurt; die blijven openstaan. */
+  excludedWorkOrderIds: z.array(z.string().uuid()).max(100).optional(),
 });

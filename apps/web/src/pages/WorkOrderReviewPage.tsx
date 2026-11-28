@@ -1,4 +1,10 @@
-import type { PendingWeekEntrySummary, WorkOrderPhotoCategory, WorkOrderSummary } from '@swatt/shared-types';
+import type {
+  PendingWeekEntrySummary,
+  PendingWeekOptionSummary,
+  WorkOrderPhotoCategory,
+  WorkOrderSummary,
+  WorkOrderTimeEntrySummary,
+} from '@swatt/shared-types';
 import {
   roleAtLeast,
   WORK_ORDER_PHOTO_CATEGORY_LABELS,
@@ -7,10 +13,11 @@ import {
   WORK_ORDER_TIME_TRACKING_SYNC_STATUS_LABELS,
 } from '@swatt/shared-types';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { weeklyApprovalApi, workOrderPhotosApi, workOrdersApi } from '../api/client';
 import { ApiRequestError, useAuth } from '../auth/AuthContext';
 import { SignatureCanvas, type SignatureCanvasHandle } from '../components/SignatureCanvas';
+import { TimeEntryCorrectionForm } from '../components/TimeEntryCorrectionForm';
 import { compressImageFile } from '../lib/image';
 
 /**
@@ -27,6 +34,8 @@ import { compressImageFile } from '../lib/image';
 export function WorkOrderReviewPage() {
   const { workOrderId } = useParams<{ workOrderId: string }>();
   const { user } = useAuth();
+  const navigate = useNavigate();
+  const isSupervisor = user != null && roleAtLeast(user.role, 'SUPERVISOR');
 
   const [workOrder, setWorkOrder] = useState<WorkOrderSummary | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -70,6 +79,16 @@ export function WorkOrderReviewPage() {
   const [pendingWeekEntries, setPendingWeekEntries] = useState<PendingWeekEntrySummary[] | null>(null);
   // Op vraag (4/9/2026): "bij het ondertekenen wordt de verplaatsing niet getoond aan de klant".
   const [pendingWeekKmInfo, setPendingWeekKmInfo] = useState<{ kmAmountCentsPerWorkOrder: number | null; pendingWorkOrderCount: number } | null>(null);
+  // Fase 39 — week kiezen (op gewerkte datum) en werkbonnen uitsluiten waar de klant niet akkoord mee is.
+  const [availableWeeks, setAvailableWeeks] = useState<PendingWeekOptionSummary[]>([]);
+  const [selectedWeekStart, setSelectedWeekStart] = useState<string | null>(null);
+  const [excludedWorkOrderIds, setExcludedWorkOrderIds] = useState<string[]>([]);
+  // Fase 39 — ondertekende werkbon heropenen (SUPERVISOR+).
+  const [isReopening, setIsReopening] = useState(false);
+  const [reopenError, setReopenError] = useState<string | null>(null);
+  // Fase 39 — werkbon verwijderen (per ongeluk START/STOP).
+  const [isDiscarding, setIsDiscarding] = useState(false);
+  const [discardError, setDiscardError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!workOrderId) return;
@@ -111,10 +130,16 @@ export function WorkOrderReviewPage() {
       setPendingWeekKmInfo(null);
       return;
     }
+    // Fase 39 — standaard de week waarin DEZE werkbon gewerkt werd.
+    const weekStart = selectedWeekStart ?? weekStartOf(workOrder.timeEntries);
     weeklyApprovalApi
-      .pendingWeek(workOrder.projectId)
+      .pendingWeek(workOrder.projectId, weekStart ?? undefined)
       .then((response) => {
-        setPendingWeekCount(response.workOrderIds.length);
+        setAvailableWeeks(response.availableWeeks);
+        if (selectedWeekStart === null) {
+          setSelectedWeekStart(response.weekStartDate.slice(0, 10));
+        }
+        setPendingWeekCount(response.pendingWorkOrderCount);
         setPendingWeekEntries(response.entries);
         setPendingWeekKmInfo({
           kmAmountCentsPerWorkOrder: response.kmAmountCentsPerWorkOrder,
@@ -126,7 +151,7 @@ export function WorkOrderReviewPage() {
         setPendingWeekEntries(null);
         setPendingWeekKmInfo(null);
       });
-  }, [step, workOrder]);
+  }, [step, workOrder, selectedWeekStart]);
 
   if (!workOrderId) {
     return null;
@@ -214,7 +239,11 @@ export function WorkOrderReviewPage() {
         // Sectie 2 — één handtekening tekent de hele lopende week op dit
         // project in één keer (WeeklyApprovalService.signCurrentWeek()),
         // niet enkel deze ene werkbon.
-        await weeklyApprovalApi.signWeek(workOrder.projectId, signBody);
+        await weeklyApprovalApi.signWeek(workOrder.projectId, {
+          ...signBody,
+          ...(selectedWeekStart ? { weekStartDate: selectedWeekStart } : {}),
+          excludedWorkOrderIds,
+        });
         const response = await workOrdersApi.get(workOrderId);
         setWorkOrder(response.workOrder);
       } else {
@@ -225,6 +254,39 @@ export function WorkOrderReviewPage() {
       setSignError(err instanceof ApiRequestError ? err.message : 'Kon de handtekening niet opslaan.');
     } finally {
       setIsSigning(false);
+    }
+  }
+
+  async function handleReopen() {
+    if (!workOrderId) return;
+    setIsReopening(true);
+    setReopenError(null);
+    try {
+      const response = await workOrdersApi.reopen(workOrderId);
+      setWorkOrder(response.workOrder);
+      setStep('review');
+      setSignerName('');
+      setSignerFunction('');
+      setConfirmed(false);
+      setSelectedWeekStart(null);
+      setExcludedWorkOrderIds([]);
+    } catch (err) {
+      setReopenError(err instanceof ApiRequestError ? err.message : 'Heropenen is mislukt.');
+    } finally {
+      setIsReopening(false);
+    }
+  }
+
+  async function handleDiscard() {
+    if (!workOrderId) return;
+    setIsDiscarding(true);
+    setDiscardError(null);
+    try {
+      await workOrdersApi.discard(workOrderId);
+      navigate('/mijn-projecten');
+    } catch (err) {
+      setDiscardError(err instanceof ApiRequestError ? err.message : 'Verwijderen is mislukt.');
+      setIsDiscarding(false);
     }
   }
 
@@ -327,6 +389,9 @@ export function WorkOrderReviewPage() {
           isRetryingSync={isRetryingSync}
           retrySyncError={retrySyncError}
           onRetrySync={() => void handleRetrySync()}
+          isReopening={isReopening}
+          reopenError={reopenError}
+          onReopen={() => void handleReopen()}
         />
       )}
 
@@ -348,6 +413,12 @@ export function WorkOrderReviewPage() {
           removingPhotoId={removingPhotoId}
           onRemovePhoto={(photoId) => void handleRemovePhoto(photoId)}
           onContinue={() => setStep('sign')}
+          canEditEntry={(entry) => isSupervisor || entry.employeeId === user?.employee?.id}
+          onEntryCorrected={() => void load()}
+          canDiscard={isSupervisor || totalWorkedSeconds(workOrder.timeEntries) < 5 * 60}
+          isDiscarding={isDiscarding}
+          discardError={discardError}
+          onDiscard={() => void handleDiscard()}
         />
       )}
 
@@ -358,6 +429,16 @@ export function WorkOrderReviewPage() {
           pendingWeekCount={pendingWeekCount}
           pendingWeekEntries={pendingWeekEntries}
           pendingWeekKmInfo={pendingWeekKmInfo}
+          availableWeeks={availableWeeks}
+          selectedWeekStart={selectedWeekStart}
+          onSelectWeek={(weekStart) => {
+            setSelectedWeekStart(weekStart);
+            setExcludedWorkOrderIds([]);
+          }}
+          excludedWorkOrderIds={excludedWorkOrderIds}
+          onToggleExcluded={(id) =>
+            setExcludedWorkOrderIds((prev) => (prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id]))
+          }
           signerName={signerName}
           onSignerNameChange={setSignerName}
           signerFunction={signerFunction}
@@ -390,9 +471,21 @@ function ReviewStep({
   removingPhotoId,
   onRemovePhoto,
   onContinue,
+  canEditEntry,
+  onEntryCorrected,
+  canDiscard,
+  isDiscarding,
+  discardError,
+  onDiscard,
 }: {
   workOrder: WorkOrderSummary;
   showKmDebug: boolean;
+  canEditEntry: (entry: WorkOrderTimeEntrySummary) => boolean;
+  onEntryCorrected: () => void;
+  canDiscard: boolean;
+  isDiscarding: boolean;
+  discardError: string | null;
+  onDiscard: () => void;
   isUploadingPhoto: boolean;
   uploadError: string | null;
   category: WorkOrderPhotoCategory | '';
@@ -402,9 +495,43 @@ function ReviewStep({
   onRemovePhoto: (photoId: string) => void;
   onContinue: () => void;
 }) {
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const editableEntries = workOrder.timeEntries.filter((entry) => entry.endedAt && canEditEntry(entry));
   return (
     <div className="flex flex-col gap-6">
       <WorkOrderSummaryCard workOrder={workOrder} showKmDebug={showKmDebug} />
+
+      {editableEntries.length > 0 && (
+        <section className="rounded-xl border border-neutral-800 bg-neutral-900 p-5">
+          <h2 className="mb-1 text-sm font-semibold uppercase tracking-wide text-swatt-gold">Uren klopt niet?</h2>
+          <p className="mb-3 text-sm text-neutral-400">Pas datum, begin, einde of pauze aan vóór de klant tekent.</p>
+          <div className="flex flex-col gap-2">
+            {editableEntries.map((entry) =>
+              editingEntryId === entry.id ? (
+                <TimeEntryCorrectionForm
+                  key={entry.id}
+                  entry={entry}
+                  onCancel={() => setEditingEntryId(null)}
+                  onSaved={() => {
+                    setEditingEntryId(null);
+                    onEntryCorrected();
+                  }}
+                />
+              ) : (
+                <button
+                  key={entry.id}
+                  type="button"
+                  onClick={() => setEditingEntryId(entry.id)}
+                  className="rounded-lg border border-neutral-700 px-4 py-3 text-left text-sm text-neutral-200 active:bg-neutral-800"
+                >
+                  ✎ {entry.employeeDisplayName} — {formatEntryLine(entry)}
+                </button>
+              ),
+            )}
+          </div>
+        </section>
+      )}
 
       <section className="rounded-xl border border-neutral-800 bg-neutral-900 p-5">
         <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-swatt-gold">Foto&apos;s</h2>
@@ -478,6 +605,49 @@ function ReviewStep({
       >
         Doorgaan naar ondertekenen
       </button>
+
+      {canDiscard && (
+        <section className="rounded-xl border border-red-900/60 p-4">
+          {discardError && (
+            <p role="alert" className="mb-3 rounded bg-red-950 px-3 py-2 text-sm text-red-300">
+              {discardError}
+            </p>
+          )}
+          {!confirmDiscard ? (
+            <button
+              type="button"
+              onClick={() => setConfirmDiscard(true)}
+              className="w-full rounded-lg border border-red-800 px-4 py-3 text-sm font-semibold text-red-300"
+            >
+              Werkbon verwijderen
+            </button>
+          ) : (
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-neutral-300">
+                {workOrder.workOrderNumber} en de bijhorende uren worden definitief verwijderd. Zeker?
+              </p>
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={onDiscard}
+                  disabled={isDiscarding}
+                  className="flex-1 rounded-lg bg-red-700 px-4 py-3 text-sm font-bold text-white disabled:opacity-60"
+                >
+                  {isDiscarding ? 'Bezig...' : 'Ja, verwijderen'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscard(false)}
+                  disabled={isDiscarding}
+                  className="flex-1 rounded-lg border border-neutral-700 px-4 py-3 text-sm font-semibold text-neutral-300"
+                >
+                  Nee
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }
@@ -526,6 +696,11 @@ function SignStep({
   pendingWeekCount,
   pendingWeekEntries,
   pendingWeekKmInfo,
+  availableWeeks,
+  selectedWeekStart,
+  onSelectWeek,
+  excludedWorkOrderIds,
+  onToggleExcluded,
   signerName,
   onSignerNameChange,
   signerFunction,
@@ -550,6 +725,13 @@ function SignStep({
   pendingWeekEntries: PendingWeekEntrySummary[] | null;
   /** Op vraag (4/9/2026): "bij het ondertekenen wordt de verplaatsing niet getoond aan de klant" — km-vergoeding per werkbon + aantal werkbonnen deze week. */
   pendingWeekKmInfo: { kmAmountCentsPerWorkOrder: number | null; pendingWorkOrderCount: number } | null;
+  /** Fase 39 — weken met openstaande werkbonnen (gewerkte datum), en de gekozen week ("YYYY-MM-DD"). */
+  availableWeeks: PendingWeekOptionSummary[];
+  selectedWeekStart: string | null;
+  onSelectWeek: (weekStart: string) => void;
+  /** Fase 39 — werkbonnen die de klant (nog) niet goedkeurt. */
+  excludedWorkOrderIds: string[];
+  onToggleExcluded: (workOrderId: string) => void;
   signerName: string;
   onSignerNameChange: (value: string) => void;
   signerFunction: string;
@@ -567,39 +749,78 @@ function SignStep({
   onBack: () => void;
   onSign: () => void;
 }) {
-  const canSubmit = signerName.trim().length > 0 && confirmed && !signatureIsEmpty && !isSigning;
+  const allExcluded =
+    workOrder.projectSigningMode === 'WEEKLY' &&
+    pendingWeekEntries !== null &&
+    pendingWeekEntries.length > 0 &&
+    pendingWeekEntries.every((entry) => excludedWorkOrderIds.includes(entry.workOrderId));
+  const canSubmit = signerName.trim().length > 0 && confirmed && !signatureIsEmpty && !isSigning && !allExcluded;
 
   return (
     <div className="flex flex-col gap-6">
       <p className="text-lg font-semibold">Werkbon controleren</p>
       <WorkOrderSummaryCard workOrder={workOrder} showKmDebug={showKmDebug} />
 
-      {workOrder.projectSigningMode === 'WEEKLY' && pendingWeekCount !== null && pendingWeekCount > 1 && (
+      {workOrder.projectSigningMode === 'WEEKLY' && pendingWeekCount !== null && (
         <div className="rounded-lg border border-swatt-gold bg-neutral-900 px-4 py-3 text-sm text-swatt-gold">
           <p>
-            Deze klant tekent per week. Deze handtekening bevestigt in één keer alle {pendingWeekCount} openstaande
-            werkbonnen van deze week op dit project, niet enkel deze ene.
+            Deze klant tekent per week. Vink af wat de klant (nog) niet goedkeurt — dat blijft openstaan en kan na
+            aanpassing apart getekend worden.
           </p>
+          {availableWeeks.length > 1 && (
+            <label className="mt-3 block text-xs text-swatt-gold/80">
+              Week
+              <select
+                value={selectedWeekStart ?? ''}
+                onChange={(event) => onSelectWeek(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-swatt-gold/40 bg-neutral-950 px-3 py-3 text-base text-white"
+              >
+                {availableWeeks.map((week) => (
+                  <option key={week.weekStartDate} value={week.weekStartDate.slice(0, 10)}>
+                    {formatWeekLabel(week)} — {week.workOrderCount} werkbon{week.workOrderCount === 1 ? '' : 'nen'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {pendingWeekEntries && pendingWeekEntries.length > 0 && (
             <div className="mt-3 overflow-x-auto rounded-md border border-swatt-gold/40">
               <table className="w-full text-left text-xs text-neutral-200">
                 <thead>
                   <tr className="border-b border-swatt-gold/40 uppercase tracking-wide text-swatt-gold/80">
+                    <th className="px-2 py-1.5">Akkoord</th>
                     <th className="px-2 py-1.5">Medewerker</th>
                     <th className="px-2 py-1.5">Datum</th>
                     <th className="px-2 py-1.5">Van</th>
                     <th className="px-2 py-1.5">Tot</th>
+                    <th className="px-2 py-1.5">Pauze</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {pendingWeekEntries.map((entry, index) => (
-                    <tr key={`${entry.workOrderId}-${index}`} className="border-b border-swatt-gold/10 last:border-0">
-                      <td className="px-2 py-1.5">{entry.employeeDisplayName}</td>
-                      <td className="px-2 py-1.5">{formatWeekEntryDate(entry.startedAt)}</td>
-                      <td className="px-2 py-1.5">{formatWeekEntryTime(entry.startedAt)}</td>
-                      <td className="px-2 py-1.5">{formatWeekEntryTime(entry.endedAt)}</td>
-                    </tr>
-                  ))}
+                  {pendingWeekEntries.map((entry, index) => {
+                    const isExcluded = excludedWorkOrderIds.includes(entry.workOrderId);
+                    return (
+                      <tr
+                        key={`${entry.workOrderId}-${index}`}
+                        className={`border-b border-swatt-gold/10 last:border-0 ${isExcluded ? 'opacity-40 line-through' : ''}`}
+                      >
+                        <td className="px-2 py-1.5">
+                          <input
+                            type="checkbox"
+                            checked={!isExcluded}
+                            onChange={() => onToggleExcluded(entry.workOrderId)}
+                            aria-label={`${entry.workOrderNumber} mee ondertekenen`}
+                            className="h-5 w-5 accent-swatt-gold"
+                          />
+                        </td>
+                        <td className="px-2 py-1.5">{entry.employeeDisplayName}</td>
+                        <td className="px-2 py-1.5">{formatWeekEntryDate(entry.startedAt)}</td>
+                        <td className="px-2 py-1.5">{formatWeekEntryTime(entry.startedAt)}</td>
+                        <td className="px-2 py-1.5">{formatWeekEntryTime(entry.endedAt)}</td>
+                        <td className="px-2 py-1.5">{Math.round(entry.pausedSeconds / 60)} min</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -607,8 +828,11 @@ function SignStep({
           {pendingWeekKmInfo && pendingWeekKmInfo.kmAmountCentsPerWorkOrder !== null && pendingWeekKmInfo.kmAmountCentsPerWorkOrder > 0 && (
             <p className="mt-3 text-xs text-swatt-gold/80">
               Verplaatsingskosten: {formatEuroCents(pendingWeekKmInfo.kmAmountCentsPerWorkOrder)} per werkbon ×{' '}
-              {pendingWeekKmInfo.pendingWorkOrderCount} werkbon{pendingWeekKmInfo.pendingWorkOrderCount === 1 ? '' : 'nen'} = totaal{' '}
-              {formatEuroCents(pendingWeekKmInfo.kmAmountCentsPerWorkOrder * pendingWeekKmInfo.pendingWorkOrderCount)}
+              {signedCount(pendingWeekKmInfo.pendingWorkOrderCount, excludedWorkOrderIds, pendingWeekEntries)} werkbon(nen) = totaal{' '}
+              {formatEuroCents(
+                pendingWeekKmInfo.kmAmountCentsPerWorkOrder *
+                  signedCount(pendingWeekKmInfo.pendingWorkOrderCount, excludedWorkOrderIds, pendingWeekEntries),
+              )}
             </p>
           )}
         </div>
@@ -721,7 +945,7 @@ function SignStep({
         disabled={isSigning}
         className="rounded-lg border border-neutral-700 px-4 py-3 text-sm font-semibold text-neutral-300 disabled:opacity-60"
       >
-        Terug naar foto&apos;s
+        Niet akkoord — terug om aan te passen
       </button>
     </div>
   );
@@ -740,9 +964,15 @@ function SignedWorkOrderView({
   isRetryingSync,
   retrySyncError,
   onRetrySync,
+  isReopening,
+  reopenError,
+  onReopen,
 }: {
   workOrder: WorkOrderSummary;
   canManagePdf: boolean;
+  isReopening: boolean;
+  reopenError: string | null;
+  onReopen: () => void;
   isRegeneratingPdf: boolean;
   regeneratePdfError: string | null;
   onRegeneratePdf: () => void;
@@ -760,6 +990,16 @@ function SignedWorkOrderView({
         Deze werkbon is ondertekend en kan niet meer gewijzigd worden.
       </div>
       <WorkOrderSummaryCard workOrder={workOrder} showKmDebug={canManagePdf} />
+
+      {/* Fase 39 — klantmelding 26/11/2026: "Hier kan je niet meer aanpassen (bv. als de klant niet akkoord is)". */}
+      {canManagePdf && workOrder.status !== 'INVOICED' && (
+        <ReopenSection
+          projectSigningMode={workOrder.projectSigningMode}
+          isReopening={isReopening}
+          reopenError={reopenError}
+          onReopen={onReopen}
+        />
+      )}
 
       {canManagePdf && (
         <TeamleaderSyncSection
@@ -937,15 +1177,9 @@ function WorkOrderSummaryCard({ workOrder, showKmDebug }: { workOrder: WorkOrder
 
       <div className="mt-4 flex flex-col gap-1">
         {workOrder.timeEntries.map((entry) => (
-          <div key={entry.id} className="flex items-center justify-between text-sm text-neutral-300">
+          <div key={entry.id} className="flex items-center justify-between gap-3 text-sm text-neutral-300">
             <span>{entry.employeeDisplayName}</span>
-            <span className="tabular-nums text-neutral-400">
-              {new Date(entry.startedAt).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' })}
-              {' – '}
-              {entry.endedAt
-                ? new Date(entry.endedAt).toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' })
-                : '...'}
-            </span>
+            <span className="text-right tabular-nums text-neutral-400">{formatEntryLine(entry)}</span>
           </div>
         ))}
       </div>
@@ -990,4 +1224,98 @@ function formatWeekEntryTime(iso: string): string {
 function stripDataUrlPrefix(dataUrl: string): string {
   const commaIndex = dataUrl.indexOf(',');
   return commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : dataUrl;
+}
+
+/** Fase 39 — "ma 16/11 · 07:30 – 16:00 · pauze 30 min". */
+function formatEntryLine(entry: WorkOrderTimeEntrySummary): string {
+  const date = formatWeekEntryDate(entry.startedAt);
+  const range = `${formatWeekEntryTime(entry.startedAt)} – ${entry.endedAt ? formatWeekEntryTime(entry.endedAt) : '...'}`;
+  const pause = Math.round(entry.pausedSeconds / 60);
+  return `${date} · ${range}${pause > 0 ? ` · pauze ${pause} min` : ''}`;
+}
+
+function totalWorkedSeconds(entries: WorkOrderTimeEntrySummary[]): number {
+  return entries.reduce((sum, entry) => {
+    if (!entry.endedAt) return sum;
+    return sum + Math.max(0, (new Date(entry.endedAt).getTime() - new Date(entry.startedAt).getTime()) / 1000 - entry.pausedSeconds);
+  }, 0);
+}
+
+/** Fase 39 — maandag ("YYYY-MM-DD", lokale datum) van de week waarin deze werkbon gewerkt werd. */
+function weekStartOf(entries: WorkOrderTimeEntrySummary[]): string | null {
+  if (entries.length === 0) return null;
+  const first = new Date(Math.min(...entries.map((entry) => new Date(entry.startedAt).getTime())));
+  const monday = new Date(first.getFullYear(), first.getMonth(), first.getDate());
+  const weekday = monday.getDay();
+  monday.setDate(monday.getDate() + (weekday === 0 ? -6 : 1 - weekday));
+  return `${monday.getFullYear()}-${String(monday.getMonth() + 1).padStart(2, '0')}-${String(monday.getDate()).padStart(2, '0')}`;
+}
+
+function formatWeekLabel(week: PendingWeekOptionSummary): string {
+  const options: Intl.DateTimeFormatOptions = { day: '2-digit', month: '2-digit', timeZone: 'UTC' };
+  const start = new Date(week.weekStartDate).toLocaleDateString('nl-BE', options);
+  const end = new Date(week.weekEndDate).toLocaleDateString('nl-BE', options);
+  return `${start} – ${end}`;
+}
+
+/** Aantal werkbonnen dat effectief mee getekend wordt (totaal min uitgesloten). */
+function signedCount(total: number, excludedIds: string[], entries: PendingWeekEntrySummary[] | null): number {
+  const idsInWeek = new Set((entries ?? []).map((entry) => entry.workOrderId));
+  return Math.max(0, total - excludedIds.filter((id) => idsInWeek.has(id)).length);
+}
+
+function ReopenSection({
+  projectSigningMode,
+  isReopening,
+  reopenError,
+  onReopen,
+}: {
+  projectSigningMode: 'PER_WORK_ORDER' | 'WEEKLY';
+  isReopening: boolean;
+  reopenError: string | null;
+  onReopen: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <section className="rounded-xl border border-neutral-800 bg-neutral-900 p-5">
+      <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-swatt-gold">Klopt er iets niet?</h2>
+      <p className="mb-3 text-sm text-neutral-400">
+        Heropenen maakt de handtekening ongeldig. Daarna kan je de uren aanpassen en de klant opnieuw laten tekenen.
+        {projectSigningMode === 'WEEKLY' && ' Deze klant tekent per week: alle werkbonnen van die week gaan samen terug open.'}
+      </p>
+      {reopenError && (
+        <p role="alert" className="mb-3 rounded bg-red-950 px-3 py-2 text-sm text-red-300">
+          {reopenError}
+        </p>
+      )}
+      {!confirming ? (
+        <button
+          type="button"
+          onClick={() => setConfirming(true)}
+          className="w-full rounded-lg border border-neutral-700 px-4 py-3 text-sm font-semibold text-neutral-200"
+        >
+          Werkbon heropenen
+        </button>
+      ) : (
+        <div className="flex gap-3">
+          <button
+            type="button"
+            onClick={onReopen}
+            disabled={isReopening}
+            className="flex-1 rounded-lg bg-swatt-gold px-4 py-3 text-sm font-bold text-swatt-black disabled:opacity-60"
+          >
+            {isReopening ? 'Bezig...' : 'Ja, heropenen'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirming(false)}
+            disabled={isReopening}
+            className="flex-1 rounded-lg border border-neutral-700 px-4 py-3 text-sm font-semibold text-neutral-300"
+          >
+            Annuleren
+          </button>
+        </div>
+      )}
+    </section>
+  );
 }

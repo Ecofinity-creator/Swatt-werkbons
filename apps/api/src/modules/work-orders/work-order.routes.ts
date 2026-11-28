@@ -23,6 +23,7 @@ import { WorkOrderService, deriveTimeTrackingSyncError, deriveTimeTrackingSyncSt
 import { WorkOrderPdfService } from './work-order-pdf.service';
 import { WorkOrderPhotoService } from './work-order-photo.service';
 import { WorkOrderSignatureService } from './work-order-signature.service';
+import { WeeklyApprovalService } from './weekly-approval.service';
 import {
   addWorkOrderPhotoBodySchema,
   createWorkOrderBodySchema,
@@ -49,6 +50,7 @@ export default async function workOrderRoutes(app: FastifyInstance): Promise<voi
   const signatureService = new WorkOrderSignatureService(app.prisma, storage);
   const pdfService = new WorkOrderPdfService(app.prisma, storage, service, companySettingsService);
   const auditLogService = new AuditLogService(app.prisma);
+  const weeklyApprovalService = new WeeklyApprovalService(app.prisma, storage);
 
   app.post('/work-orders', { preHandler: [app.authenticate] }, async (request, reply): Promise<WorkOrderResponseBody> => {
     const employeeId = requireEmployeeId(request);
@@ -159,6 +161,60 @@ export default async function workOrderRoutes(app: FastifyInstance): Promise<voi
 
       await photoService.remove(employeeId, params.id, params.photoId);
 
+      const workOrder = await service.get(params.id);
+      return { workOrder: await toSummary(storage, workOrder, companySettingsService, app.distanceService, app.prisma) };
+    },
+  );
+
+  /**
+   * Fase 39 — een niet-ondertekende werkbon verwijderen (bv. per ongeluk
+   * START/STOP: "werkbon van 0 minuten"). Zie WorkOrderService.discardDraft()
+   * voor wie wat mag. Altijd in het auditlog, met het verwijderde nummer en de duur.
+   */
+  app.post('/work-orders/:id/discard', { preHandler: [app.authenticate] }, async (request) => {
+    const user = request.currentUser;
+    if (!user) {
+      throw AuthErrors.notAuthenticated();
+    }
+    const params = workOrderIdParamsSchema.parse(request.params);
+    const result = await service.discardDraft(params.id, {
+      employeeId: user.employee?.id ?? null,
+      isSupervisor: roleAtLeast(user.role, 'SUPERVISOR'),
+    });
+    await auditLogService.record({
+      actorUserId: user.id,
+      action: 'WORK_ORDER_DISCARDED',
+      entityType: 'WorkOrder',
+      entityId: params.id,
+      metadata: {
+        workOrderNumber: result.workOrderNumber,
+        totalSeconds: result.totalSeconds,
+        timeEntryIds: result.timeEntryIds,
+      },
+    });
+    return { success: true };
+  });
+
+  /**
+   * Fase 39 — ondertekende werkbon heropenen (SUPERVISOR+). Bij weekondertekening
+   * gaat de hele week terug open (één handtekening dekt alle werkbonnen ervan).
+   */
+  app.post(
+    '/work-orders/:id/reopen',
+    { preHandler: [app.authenticate, requireRole('SUPERVISOR')] },
+    async (request): Promise<WorkOrderResponseBody> => {
+      const params = workOrderIdParamsSchema.parse(request.params);
+      const result = await service.reopenSigned(params.id);
+      if (result.weeklyApprovalId) {
+        await weeklyApprovalService.reopen(result.weeklyApprovalId);
+      }
+      await auditLogService.record({
+        actorUserId: request.currentUser?.id ?? null,
+        action: result.weeklyApprovalId ? 'WEEKLY_APPROVAL_REOPENED' : 'WORK_ORDER_REOPENED',
+        entityType: result.weeklyApprovalId ? 'WeeklyApproval' : 'WorkOrder',
+        entityId: result.weeklyApprovalId ?? params.id,
+        metadata: { workOrderNumber: result.workOrderNumber },
+      });
       const workOrder = await service.get(params.id);
       return { workOrder: await toSummary(storage, workOrder, companySettingsService, app.distanceService, app.prisma) };
     },
@@ -366,6 +422,7 @@ function toOverviewSummary(record: WorkOrderOverviewItemRecord): WorkOrderOvervi
     workOrderNumber: record.workOrderNumber,
     status: record.status,
     createdAt: record.createdAt.toISOString(),
+    workDate: record.workDate.toISOString(),
     projectId: record.projectId,
     projectName: record.projectName,
     projectNumber: record.projectNumber,

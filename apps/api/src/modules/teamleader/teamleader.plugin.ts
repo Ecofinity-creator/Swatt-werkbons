@@ -7,6 +7,7 @@ import { HereDistanceProvider, OpenRouteServiceDistanceProvider, type DistanceSe
 import { FileSyncService } from './file-sync.service';
 import { MilestoneSyncService } from './milestone-sync.service';
 import { ProjectSyncService } from './project-sync.service';
+import { ProjectTaskSyncService } from './project-task-sync.service';
 import { TeamleaderAuthService } from './teamleader-auth.service';
 import { TeamleaderClient } from './teamleader-client.service';
 import { TeamleaderInvoiceOptionsService } from './teamleader-invoice-options.service';
@@ -28,6 +29,8 @@ declare module 'fastify' {
     teamleaderUserService: TeamleaderUserService;
     /** Phase 9 — legacy-milestones per project (zie milestone-sync.service.ts). */
     milestoneSyncService: MilestoneSyncService;
+    /** Fase 39 — werkbon-urentaak per Projects V2-project (zie project-task-sync.service.ts). */
+    projectTaskSyncService: ProjectTaskSyncService;
     /** Phase 9 — orchestreert TIME_ENTRIES/PDF_UPLOAD-syncjobs (queue + durable SyncJob/SyncLog). */
     syncJobService: SyncJobService;
     /** Phase 10b — live departments.list/taxRates.list/paymentTerms.list-opvraging voor het facturatie-instellingenscherm. */
@@ -47,7 +50,8 @@ export default fp(async function teamleaderPlugin(app: FastifyInstance) {
   const teamleaderClient = new TeamleaderClient(teamleaderAuthService);
   const storage = new DatabaseStorageService(app.prisma);
   const milestoneSyncService = new MilestoneSyncService(app.prisma, teamleaderClient);
-  const timeTrackingSyncService = new TimeTrackingSyncService(app.prisma, teamleaderClient, milestoneSyncService);
+  const projectTaskSyncService = new ProjectTaskSyncService(app.prisma, teamleaderClient);
+  const timeTrackingSyncService = new TimeTrackingSyncService(app.prisma, teamleaderClient, milestoneSyncService, projectTaskSyncService);
   const fileSyncService = new FileSyncService(app.prisma, teamleaderClient, storage);
 
   app.decorate('teamleaderAuthService', teamleaderAuthService);
@@ -83,6 +87,7 @@ export default fp(async function teamleaderPlugin(app: FastifyInstance) {
   app.decorate('projectSyncService', new ProjectSyncService(app.prisma, teamleaderClient, distanceService, companySettingsService));
   app.decorate('teamleaderUserService', new TeamleaderUserService(teamleaderClient));
   app.decorate('milestoneSyncService', milestoneSyncService);
+  app.decorate('projectTaskSyncService', projectTaskSyncService);
   app.decorate('syncJobService', new SyncJobService(app.prisma, timeTrackingSyncService, fileSyncService));
   app.decorate('teamleaderInvoiceOptionsService', new TeamleaderInvoiceOptionsService(teamleaderClient));
   app.decorate('teamleaderInvoiceService', new TeamleaderInvoiceService(app.prisma, teamleaderClient));

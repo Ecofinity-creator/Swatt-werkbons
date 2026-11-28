@@ -1,3 +1,4 @@
+import './config/timezone'; // MOET eerst: zet de procestijdzone op Europe/Brussels (zie config/timezone.ts)
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import type { ApiErrorBody } from '@swatt/shared-types';

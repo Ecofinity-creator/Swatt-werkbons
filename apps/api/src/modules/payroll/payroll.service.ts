@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { PayrollErrors } from '../../errors';
 import { allocateHoursAcrossEntries, computeRatePercent } from '../rates/rate-calculation.service';
+import { localDateKey } from '../../config/timezone';
 
 /**
  * Phase 12, deel E — "Personeelsuitbetaling": maandoverzicht per medewerker
@@ -391,7 +392,7 @@ function periodLabelOf(date: Date): string {
 }
 
 function dayKeyOf(date: Date): string {
-  return date.toISOString().slice(0, 10);
+  return localDateKey(date);
 }
 
 /** ISO-8601-weeknummer (maandag als eerste dag) — zelfde implementatie als teamleader-invoice.service.ts (bewust lokaal gehouden, zie de toelichting daar). */

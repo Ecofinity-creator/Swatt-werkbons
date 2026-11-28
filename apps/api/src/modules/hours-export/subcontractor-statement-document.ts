@@ -1,4 +1,5 @@
 import { createElement as h } from 'react';
+import { APP_TIME_ZONE } from '../../config/timezone';
 
 /**
  * Werknemer vs. Onderaannemer — totalisatie-met-detail-document per
@@ -264,9 +265,9 @@ function formatHours(hours: number): string {
 }
 
 function formatTime(date: Date): string {
-  return date.toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' });
+  return date.toLocaleTimeString('nl-BE', { timeZone: APP_TIME_ZONE, hour: '2-digit', minute: '2-digit' });
 }
 
 function formatDate(date: Date): string {
-  return date.toLocaleDateString('nl-BE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  return date.toLocaleDateString('nl-BE', { timeZone: APP_TIME_ZONE, day: '2-digit', month: '2-digit', year: 'numeric' });
 }

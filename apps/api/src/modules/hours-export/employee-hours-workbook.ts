@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import type { HoursExportEmployeeDetail, HoursExportEntryRecord } from './hours-export.service';
+import { APP_TIME_ZONE } from '../../config/timezone';
 
 /**
  * Werknemer vs. Onderaannemer — Excel-urenexport voor eigen medewerkers
@@ -173,16 +174,16 @@ function sheetNameFor(displayName: string, workbook: ExcelJS.Workbook): string {
 }
 
 function formatDate(date: Date): string {
-  return date.toLocaleDateString('nl-BE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  return date.toLocaleDateString('nl-BE', { timeZone: APP_TIME_ZONE, day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
 function formatTime(date: Date): string {
-  return date.toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' });
+  return date.toLocaleTimeString('nl-BE', { timeZone: APP_TIME_ZONE, hour: '2-digit', minute: '2-digit' });
 }
 
 function formatPeriodLabel(periodLabel: string): string {
   const [year, month] = periodLabel.split('-');
   if (!year || !month) return periodLabel;
   const date = new Date(Number(year), Number(month) - 1, 1);
-  return date.toLocaleDateString('nl-BE', { month: 'long', year: 'numeric' });
+  return date.toLocaleDateString('nl-BE', { timeZone: APP_TIME_ZONE, month: 'long', year: 'numeric' });
 }

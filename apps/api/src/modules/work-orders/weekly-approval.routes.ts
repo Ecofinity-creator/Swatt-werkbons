@@ -34,8 +34,8 @@ export default async function weeklyApprovalRoutes(app: FastifyInstance): Promis
     async (request): Promise<PendingWeekResponseBody> => {
       const employeeId = requireEmployeeId(request);
       const query = pendingWeekQuerySchema.parse(request.query);
-      const { weekStartDate, weekEndDate, workOrderIds, entries, kmAmountCentsPerWorkOrder, pendingWorkOrderCount } =
-        await service.listPendingForEmployee(employeeId, query.projectId);
+      const { weekStartDate, weekEndDate, workOrderIds, entries, kmAmountCentsPerWorkOrder, pendingWorkOrderCount, availableWeeks } =
+        await service.listPendingForEmployee(employeeId, query.projectId, parseWeekStartDate(query.weekStartDate));
       return {
         weekStartDate: weekStartDate.toISOString(),
         weekEndDate: weekEndDate.toISOString(),
@@ -50,6 +50,11 @@ export default async function weeklyApprovalRoutes(app: FastifyInstance): Promis
         })),
         kmAmountCentsPerWorkOrder,
         pendingWorkOrderCount,
+        availableWeeks: availableWeeks.map((week) => ({
+          weekStartDate: week.weekStartDate.toISOString(),
+          weekEndDate: week.weekEndDate.toISOString(),
+          workOrderCount: week.workOrderCount,
+        })),
       };
     },
   );
@@ -77,13 +82,19 @@ export default async function weeklyApprovalRoutes(app: FastifyInstance): Promis
         image: { data: Buffer.from(body.signatureDataBase64, 'base64'), mimeType: body.mimeType },
         kmDistanceOneWayMetersOverride:
           body.kmDistanceOneWayMetersOverrideKm != null ? Math.round(body.kmDistanceOneWayMetersOverrideKm * 1000) : null,
+        weekStartDate: parseWeekStartDate(body.weekStartDate),
+        excludedWorkOrderIds: body.excludedWorkOrderIds ?? [],
       });
       await auditLogService.record({
         actorUserId: userId,
         action: 'WEEKLY_APPROVAL_SIGNED',
         entityType: 'WeeklyApproval',
         entityId: weeklyApproval.id,
-        metadata: { signerName: body.signerName, workOrderCount: weeklyApproval.workOrderIds.length },
+        metadata: {
+          signerName: body.signerName,
+          workOrderCount: weeklyApproval.workOrderIds.length,
+          excludedWorkOrderIds: body.excludedWorkOrderIds ?? [],
+        },
       });
 
       // Zelfde volgorde/redenering als bij een individuele /work-orders/:id/sign
@@ -139,6 +150,13 @@ function toSummary(record: WeeklyApprovalRecord): WeeklyApprovalSummary {
     confirmedAt: record.confirmedAt ? record.confirmedAt.toISOString() : null,
     workOrderIds: record.workOrderIds,
   };
+}
+
+/** Fase 39 — "YYYY-MM-DD" → UTC-middernacht van die datum (zelfde voorstelling als WeeklyApprovalService.weekBoundsOf). */
+function parseWeekStartDate(value: string | undefined): Date | null {
+  if (!value) return null;
+  const [year, month, day] = value.split('-').map(Number) as [number, number, number];
+  return new Date(Date.UTC(year, month - 1, day));
 }
 
 /** Zelfde helper als work-order.routes.ts — bewust lokaal gedupliceerd (klein, geen gedeelde module voor deze twee regels). */

@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@prisma/client';
 import { HoursExportErrors } from '../../errors';
 import { allocateHoursAcrossEntries } from '../rates/rate-calculation.service';
+import { localDateKey } from '../../config/timezone';
 
 /**
  * Werknemer vs. Onderaannemer — maandelijkse uren-export (backlog-item 30/8,
@@ -387,7 +388,7 @@ function round2(value: number): number {
 }
 
 function dayKeyOf(date: Date): string {
-  return date.toISOString().slice(0, 10);
+  return localDateKey(date);
 }
 
 /** ISO-8601-weeknummer (maandag als eerste dag) — zelfde implementatie als teamleader-invoice.service.ts/payroll.service.ts (bewust lokaal gehouden, zie de toelichting daar). */

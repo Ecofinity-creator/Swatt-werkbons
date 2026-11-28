@@ -310,6 +310,10 @@ export class TimeEntryService {
         endedAt: input.endedAt,
         pausedSeconds: input.pausedSeconds,
         ...(input.description !== null ? { description: input.description } : {}),
+        // Fase 39 — stond deze registratie al in Teamleader (werkbon werd
+        // heropend), dan moet de volgende sync ze daar BIJWERKEN
+        // (timeTracking.update, zelfde Teamleader-ID) i.p.v. ze over te slaan.
+        ...(entry.syncStatus === 'SYNCED' ? { syncStatus: 'PENDING' as const } : {}),
       },
       ...WITH_PROJECT,
     });
